@@ -27,7 +27,6 @@ export default function Maker() {
   const [tab, setTab] = useState<Tab>(tabFromHash)
   const [busy, setBusy] = useState('')
   const [msg, setMsg] = useState('')
-  const [pk, setPk] = useState('')
   const [paying, setPaying] = useState<{ session: Session; title: string } | null>(null)
   const [onboarding, setOnboarding] = useState<{ buyer?: number } | null>(null)
   const load = useCallback(() => api('/api/dashboard').then(r => r.json()).then(setD), [])
@@ -39,7 +38,6 @@ export default function Maker() {
       history.replaceState(null, '', '/?view=maker#billing')
       api(`/api/confirm?session=${id}`).then(r => r.json()).then(j => setMsg(j.error ?? 'Payment received.')).then(load)
     }
-    api('/api/config').then(r => r.json()).then(j => setPk(j.stripe_pk ?? '')).catch(() => {})
     load(); const t = setInterval(load, 5000)
     const onHash = () => setTab(tabFromHash())
     addEventListener('hashchange', onHash)
@@ -107,7 +105,7 @@ export default function Maker() {
         </main>
       </div>
       {onboarding && <Onboard {...ctx} buyerId={onboarding.buyer} onClose={() => setOnboarding(null)} />}
-      {paying && <Pay session={paying.session} pk={pk} title={paying.title} onDone={paid} onClose={() => setPaying(null)} />}
+      {paying && <Pay session={paying.session} title={paying.title} onDone={paid} onClose={() => setPaying(null)} />}
     </div>
   )
 }

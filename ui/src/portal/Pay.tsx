@@ -16,13 +16,14 @@ const loadStripeJs = () => stripeJs ??= new Promise((ok, fail) => {
 })
 
 /** Stripe Checkout embedded in the portal. Finished sessions are noticed by polling /api/confirm, so no webhook is needed. */
-export function Pay({ session, pk, title, onDone, onClose }: { session: Session; pk: string; title: string; onDone: (result: string) => void; onClose: () => void }) {
+export function Pay({ session, title, onDone, onClose }: { session: Session; title: string; onDone: (result: string) => void; onClose: () => void }) {
   const host = useRef<HTMLDivElement>(null)
   const [err, setErr] = useState('')
   useEffect(() => {
     let checkout: any, stop = false
-    loadStripeJs().then(async Stripe => {
-      checkout = await Stripe(pk).createEmbeddedCheckoutPage({ fetchClientSecret: async () => session.client_secret })
+    Promise.all([loadStripeJs(), api('/api/config').then(r => r.json())]).then(async ([Stripe, cfg]) => {
+      if (!cfg.stripe_pk) throw new Error('Stripe publishable key is not set on the server.')
+      checkout = await Stripe(cfg.stripe_pk).createEmbeddedCheckoutPage({ fetchClientSecret: async () => session.client_secret })
       if (!stop && host.current) checkout.mount(host.current)
     }).catch(e => setErr(e.message ?? String(e)))
     const poll = setInterval(async () => {
@@ -30,7 +31,7 @@ export function Pay({ session, pk, title, onDone, onClose }: { session: Session;
       if (j?.result && j.result !== 'not completed') { clearInterval(poll); onDone(j.result) }
     }, 2500)
     return () => { stop = true; clearInterval(poll); try { checkout?.destroy() } catch { /* already gone */ } }
-  }, [session, pk, onDone])
+  }, [session, onDone])
   return (
     <Modal title={title} onClose={onClose} wide>
       <div className="p-5">
