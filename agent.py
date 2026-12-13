@@ -173,6 +173,17 @@ class ThirdHand:
         self.serial = serial
         self.step = -1  # index into STEPS; -1 = guide not started
         self.send: Callable[[dict], Awaitable[str]] = no_viewer  # voice.py swaps in the browser link
+        self.view: dict = {}  # the browser reports the selection, highlights and exploded state
+
+    def screen(self) -> str:
+        """What the technician sees right now, appended to the prompt each turn so "this part" and "the one I clicked" resolve."""
+        v = self.view
+        if not v:
+            return ""
+        name = lambda i: f"{i.replace('_', ' ')}"
+        sel = f"selected part: {name(v['selected'])} ({v['selected']})" if v.get("selected") else "no part selected"
+        hl = ", ".join(name(i) for i in (v.get("highlighted") or [])[:12])
+        return f"\n=== ON SCREEN NOW ===\n{sel}; highlighted: {hl or 'none'}; {'exploded' if v.get('exploded') else 'assembled'} view. You can see this. 'This part' or 'the one I clicked' means the selected part. Never say you cannot see the screen.\n"
 
     async def call(self, name: str, args: dict) -> str:
         """Run a tool the LLM asked for. Errors come back as text so the LLM can correct itself."""

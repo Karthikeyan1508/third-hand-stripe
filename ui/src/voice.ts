@@ -1,5 +1,5 @@
 // Sarvam voice session over one WebSocket (/voice): mic PCM16 up, speech PCM16 down, viewer commands as JSON.
-import { viewerCommand, type Command } from './engine'
+import { getState, subscribe, viewerCommand, type Command } from './engine'
 import { getService, serviceCommand, setSessionStart } from './service'
 import { api, demoKey, wsUrl } from './api'
 
@@ -92,6 +92,18 @@ export async function connect() {
     const cap = new AudioWorkletNode(micCtx, 'cap')
     cap.port.onmessage = (e) => { if (ws.readyState === WebSocket.OPEN) ws.send(e.data) }
     micCtx.createMediaStreamSource(stream).connect(cap)
+
+    // tell the agent what is on screen (selection, highlights, exploded) so "this part" means the one clicked
+    let lastView = ''
+    const sendView = () => {
+      if (ws.readyState !== WebSocket.OPEN) return
+      const st = getState(), view = { selected: st.selected, highlighted: Object.keys(st.mode).filter(k => st.mode[k] === 'hl'), exploded: st.exploded }
+      const j = JSON.stringify(view)
+      if (j !== lastView) { lastView = j; ws.send(JSON.stringify({ type: 'view', view })) }
+    }
+    const unsub = subscribe(sendView)
+    ws.addEventListener('open', sendView)
+    ws.addEventListener('close', unsub)
 
     ws.onmessage = async (ev) => {
       if (typeof ev.data !== 'string') { play(sess, ev.data); return }

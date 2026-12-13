@@ -136,6 +136,8 @@ class Voice:
                 m = json.loads(msg.data)
                 if m.get("type") == "result" and (fut := self.replies.get(m.get("id"))) and not fut.done():
                     fut.set_result(str(m.get("result", "")))
+                elif m.get("type") == "view" and isinstance(m.get("view"), dict):
+                    self.agent.view = m["view"]  # what the technician has selected or highlighted on screen
 
     def is_echo(self, text: str) -> bool:
         """True when a transcript is the agent's own voice coming back through the speakers (no headset)."""
@@ -227,7 +229,7 @@ class Voice:
 
     async def llm_round(self, tts: sarvam.TTS, said: str) -> tuple[str, list[dict]]:
         """Stream one completion; speak each finished sentence immediately. Returns (text, tool_calls)."""
-        messages = [{"role": "system", "content": self.agent.instructions}, *self.history]
+        messages = [{"role": "system", "content": self.agent.instructions + self.agent.screen()}, *self.history]
         text, pending, calls = "", "", {}
         async for choice in sarvam.chat_stream(self.http, messages, agent.TOOLS):
             delta = choice.get("delta") or {}
