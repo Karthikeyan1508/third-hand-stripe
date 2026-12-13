@@ -28,8 +28,8 @@ export default function Landing() {
 
       <section className="mx-auto max-w-4xl px-6 pt-14 pb-16 text-center">
         <span className="rounded-full bg-accent px-3 py-1 text-xs font-medium text-primary">Voice repair copilot for machine exporters</span>
-        <h1 className="mt-5 text-4xl font-semibold tracking-tight text-balance sm:text-6xl">Your machine is in Dubai.<br />Your expert is on the phone.</h1>
-        <p className="mx-auto mt-5 max-w-2xl text-lg text-pretty text-muted-foreground">Indian exporters lose touch with machines once they ship. Third Hand puts a hands-free assistant on every one: a technician scans a sticker, talks, and gets guided through the repair on a live 3D model.</p>
+        <h1 className="mt-5 text-4xl font-semibold tracking-tight text-balance sm:text-6xl">The voice agent that<br />can <span className="text-primary">see your machine.</span></h1>
+        <p className="mx-auto mt-5 max-w-2xl text-lg text-pretty text-muted-foreground">Your machine is in Dubai, your expert is in India. Scan the sticker and Third Hand opens on that exact machine: its 3D model, manual and repair history. Hands busy? Just talk, and it shows you the part, the fault and the fix.</p>
         <div className="mt-8 flex flex-wrap justify-center gap-3">
           <a href={tech} className={`${btn} bg-primary text-primary-foreground hover:bg-primary/90`}><Wrench className="size-4" />Open technician view (Gulf)<ArrowRight className="size-4" /></a>
           <a href="/?view=maker" className={`${btn} border bg-card hover:bg-muted`}>Open maker dashboard</a>
