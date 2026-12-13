@@ -12,7 +12,7 @@ const MAX_MANUAL = 30000
 const fileUrl = (id: number, download = false) => `${apiUrl(`/api/doc?id=${id}`)}&key=${encodeURIComponent(demoKey())}${download ? '&download=1' : ''}`
 const kb = (n: number) => n < 1024 * 100 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(2)} MB`
 const KIND = { cad: ['CAD', Box], diagram: ['Diagram', ImageIcon], document: ['Document', FileText] } as const
-const field = 'h-8 w-full rounded-lg border bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50'
+const field = 'mt-1.5 h-9 w-full rounded-md border border-input bg-card px-2.5 text-sm font-normal outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/40'
 
 export function Products({ d, busy, act }: Ctx) {
   const [sel, setSel] = useState(d.products[0]?.id ?? 0)
@@ -50,17 +50,17 @@ export function Products({ d, busy, act }: Ctx) {
     <div className="grid gap-5 lg:grid-cols-[280px_1fr]">
       <div className="space-y-2">
         {d.products.map(p => (
-          <button key={p.id} onClick={() => setSel(p.id)} className={`floating w-full rounded-2xl border p-3.5 text-left transition-colors hover:border-signal/50 ${p.id === sel ? 'border-signal' : 'border-transparent'}`}>
+          <button key={p.id} onClick={() => setSel(p.id)} className={`w-full rounded-lg border bg-card p-3.5 text-left shadow-xs transition-colors hover:border-primary/50 ${p.id === sel ? 'border-primary ring-1 ring-primary' : ''}`}>
             <div className="flex items-baseline justify-between gap-2"><span className="font-medium">{p.name}</span><span className="font-mono text-xs text-muted-foreground">{money(p.fee_cents)}</span></div>
             <div className="text-xs text-muted-foreground">{p.category} · {p.machines} sold</div>
-            <div className="mt-2 flex gap-3 text-[11px] text-muted-foreground">
-              <span className="flex items-center gap-1"><BookOpen className="size-3" />{p.manual_chars ? `${Math.round(p.manual_chars / 1000)}k chars` : <b className="font-medium text-signal">no manual</b>}</span>
+            <div className="mt-2 flex gap-3 text-[13px] font-medium">
+              <span className="flex items-center gap-1"><BookOpen className="size-3" />{p.manual_chars ? `${Math.round(p.manual_chars / 1000)}k chars` : <b className="font-medium text-primary">no manual</b>}</span>
               <span className="flex items-center gap-1"><FileText className="size-3" />{p.docs} files</span>
             </div>
           </button>
         ))}
         {adding ? (
-          <form className="floating space-y-2 rounded-2xl p-3.5" onSubmit={e => { e.preventDefault(); act('product', async () => {
+          <form className="space-y-2 rounded-lg border bg-card p-3.5" onSubmit={e => { e.preventDefault(); act('product', async () => {
             const p = await post('/api/products', { name: fresh.name, category: fresh.category, fee_cents: Math.round(Number(fresh.fee) * 100), description: fresh.description })
             setAdding(false); setFresh({ name: '', category: '', fee: '100', description: '' }); setSel(p.id)
             return `Added ${p.name}. Now write its manual.`
@@ -74,12 +74,12 @@ export function Products({ d, busy, act }: Ctx) {
       </div>
 
       {full ? (
-        <div className="floating rounded-2xl p-5">
+        <div className="rounded-lg border bg-card p-5 shadow-xs">
           <div className="grid gap-2 sm:grid-cols-[1fr_140px_110px]">
-            <label className="text-[11px] text-muted-foreground">Name<input className={field} value={meta.name} onChange={e => setMeta({ ...meta, name: e.target.value })} /></label>
-            <label className="text-[11px] text-muted-foreground">Category<input className={field} value={meta.category} onChange={e => setMeta({ ...meta, category: e.target.value })} /></label>
-            <label className="text-[11px] text-muted-foreground">Onboarding fee $<input className={field} type="number" min="0" value={meta.fee} onChange={e => setMeta({ ...meta, fee: e.target.value })} /></label>
-            <label className="text-[11px] text-muted-foreground sm:col-span-3">Description<input className={field} value={meta.description} onChange={e => setMeta({ ...meta, description: e.target.value })} /></label>
+            <label className="text-[13px] font-medium">Name<input className={field} value={meta.name} onChange={e => setMeta({ ...meta, name: e.target.value })} /></label>
+            <label className="text-[13px] font-medium">Category<input className={field} value={meta.category} onChange={e => setMeta({ ...meta, category: e.target.value })} /></label>
+            <label className="text-[13px] font-medium">Onboarding fee $<input className={field} type="number" min="0" value={meta.fee} onChange={e => setMeta({ ...meta, fee: e.target.value })} /></label>
+            <label className="text-[13px] font-medium sm:col-span-3">Description<input className={field} value={meta.description} onChange={e => setMeta({ ...meta, description: e.target.value })} /></label>
           </div>
           <div className="mt-2 flex items-center gap-2">
             <Button size="sm" variant="outline" disabled={!!busy || !metaDirty} onClick={() => act('meta', async () => {
@@ -92,7 +92,7 @@ export function Products({ d, busy, act }: Ctx) {
 
           <div className="mt-5 flex gap-1 border-b">
             {(['knowledge', 'files'] as const).map(t => (
-              <button key={t} onClick={() => setTab(t)} className={`-mb-px border-b-2 px-3 py-2 text-sm ${tab === t ? 'border-signal font-medium' : 'border-transparent text-muted-foreground'}`}>
+              <button key={t} onClick={() => setTab(t)} className={`-mb-px border-b-2 px-3 py-2 text-sm ${tab === t ? 'border-primary font-medium' : 'border-transparent text-muted-foreground'}`}>
                 {t === 'knowledge' ? 'Knowledge base' : `CAD and documents (${full.files.length})`}
               </button>
             ))}
@@ -101,7 +101,7 @@ export function Products({ d, busy, act }: Ctx) {
           {tab === 'knowledge' ? (
             <div className="mt-4">
               <p className="flex items-start gap-2 text-xs text-muted-foreground"><Mic className="mt-0.5 size-3.5 shrink-0" />The voice agent reads this on every call for machines of this product and answers only from it. Specs, torques, limits, troubleshooting, safety. Edits apply from the next call.</p>
-              <textarea className="mt-3 h-[420px] w-full resize-y rounded-xl border bg-card p-3 font-mono text-[12.5px] leading-relaxed outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+              <textarea className="mt-3 h-[420px] w-full resize-y rounded-lg border bg-card p-3 font-mono text-[12.5px] leading-relaxed outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
                 value={draft} onChange={e => setDraft(e.target.value)} spellCheck={false} placeholder="# Service manual&#10;&#10;## Nameplate&#10;- Rated current: ...&#10;&#10;## Troubleshooting&#10;- Symptom: causes in order" />
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <Button disabled={!!busy || !dirty || draft.length > MAX_MANUAL} onClick={() => act('manual', async () => { await post('/api/product', { id: sel, manual: draft }); await load(sel); return 'Knowledge saved. The next call uses it.' })}><Save /> Save knowledge</Button>
@@ -114,7 +114,7 @@ export function Products({ d, busy, act }: Ctx) {
           ) : (
             <div className="mt-4">
               <input ref={pick} type="file" multiple hidden onChange={e => { upload(e.target.files); e.target.value = '' }} />
-              <button className="grid w-full place-items-center gap-1 rounded-xl border border-dashed p-6 text-sm text-muted-foreground transition-colors hover:border-signal hover:text-ink"
+              <button className="grid w-full place-items-center gap-1 rounded-lg border border-dashed p-6 text-sm text-muted-foreground transition-colors hover:border-primary hover:text-ink"
                 onClick={() => pick.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); upload(e.dataTransfer.files) }}>
                 <Upload className="size-5" />Drop files or click to upload
                 <span className="text-xs">CAD (DWG, DXF, STEP, STL), diagrams (PNG, SVG, JPG), PDFs. Up to 2 MB each.</span>
@@ -123,7 +123,7 @@ export function Products({ d, busy, act }: Ctx) {
                 {full.files.map(f => {
                   const [label, Icon] = KIND[f.kind as keyof typeof KIND] ?? KIND.document
                   return (
-                    <li key={f.id} className="flex gap-3 rounded-xl border bg-card p-2.5">
+                    <li key={f.id} className="flex gap-3 rounded-lg border bg-card p-2.5">
                       {f.kind === 'diagram' ? <img src={fileUrl(f.id)} alt={f.name} className="size-14 shrink-0 rounded-lg border bg-white object-contain" /> : <div className="grid size-14 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground"><Icon className="size-6" /></div>}
                       <div className="min-w-0 flex-1 text-[13px]">
                         <div className="truncate font-medium" title={f.name}>{f.name}</div>
@@ -142,7 +142,7 @@ export function Products({ d, busy, act }: Ctx) {
             </div>
           )}
         </div>
-      ) : <div className="floating grid place-items-center rounded-2xl p-10 text-sm text-muted-foreground">Pick a product, or add one.</div>}
+      ) : <div className="grid place-items-center rounded-lg border bg-card p-10 text-sm text-muted-foreground">Pick a product, or add one.</div>}
     </div>
   )
 }

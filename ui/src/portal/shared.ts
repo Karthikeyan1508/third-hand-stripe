@@ -1,10 +1,13 @@
 import { api } from '../api'
 
-export type Tab = 'overview' | 'buyers' | 'products' | 'billing'
+export type Tab = 'overview' | 'buyers' | 'orders' | 'products' | 'billing'
 export type Product = { id: number; name: string; model: string; category: string; fee_cents: number; description: string; manual_chars: number; docs: number; machines: number; updated: number }
 export type Buyer = { id: number; label: string; name: string; machines: number; minutes: number; calls: number; sessions: number; last_active: number | null; repairs: number }
 export type Machine = { serial: string; model: string; owner: string; site: string; country: string; installed: string; buyer_id: number; fee_cents: number; repairs: number; last_repair: number | null; minutes: number }
-export type Invoice = { id: string; reason: string; status: string; subtotal: number; total: number; due: number; lines: { description: string; amount: number }[] }
+export type Invoice = { id: string; reason: string; status: string; subtotal: number; total: number; due: number; created: number; lines: { description: string; amount: number }[] }
+export type PartOrder = { id: number; serial: string; sku: string; qty: number; cents: number; status: 'pending' | 'paid'; created: number; site: string | null; country: string | null; model: string | null; buyer_id: number | null; label: string | null; buyer: string | null; name: string }
+export type PlanInfo = { name: string; fee: number; credit: number }
+export type Session = { id: string; client_secret?: string; url?: string }
 export type Dash = {
   oem: { name: string; city: string }
   credits: { granted: number; minutes: number; used: number; balance: number; overage: number }
@@ -18,6 +21,10 @@ export type Dash = {
   orders: { n: number; paid_cents: number }
   stripe: boolean
   signed_up: boolean
+  plan: string | null
+  plans: Record<string, PlanInfo>
+  order_list: PartOrder[]
+  onboarded: number
   cents_per_minute: number
   invoices: Invoice[]
   clock: { time: number; status: string } | null
@@ -26,13 +33,16 @@ export type Dash = {
 export type Ctx = {
   d: Dash
   busy: string
+  pay: (s: Session, title?: string) => void
+  onboard: (buyerId?: number) => void
   act: (name: string, fn: () => Promise<string | void>) => Promise<void>
   go: (t: Tab) => void
 }
 
-export const TONES = ['bg-ink', 'bg-signal', 'bg-blueprint', 'bg-chart-3', 'bg-chart-4', 'bg-chart-5']
+export const TONES = ['bg-blue-600', 'bg-sky-500', 'bg-violet-500', 'bg-teal-500', 'bg-amber-500', 'bg-slate-500']
 export const tone = (d: Dash, buyerId: number) => TONES[Math.max(0, d.buyers.findIndex(b => b.id === buyerId)) % TONES.length]
 export const PACKS = [10000, 25000, 50000] // credit packs a maker can buy, in cents
+export const PLAN_ORDER = ['payg', 'starter', 'growth', 'scale']
 
 export async function post(path: string, body: object = {}) {
   const r = await api(path, { method: 'POST', body: JSON.stringify(body) })

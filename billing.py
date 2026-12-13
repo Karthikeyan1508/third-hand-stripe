@@ -53,6 +53,41 @@ def core() -> dict:
     return _core
 
 
+PLAN_KEY = "third_hand_plan_"
+PLANS = {  # monthly platform plan. Its fee comes back as guided-minute credits, with a bonus on the bigger plans.
+    "payg": {"name": "Pay as you go", "fee": 0, "credit": 0},
+    "starter": {"name": "Starter", "fee": 9900, "credit": 12000},
+    "growth": {"name": "Growth", "fee": 29900, "credit": 40000},
+    "scale": {"name": "Scale", "fee": 79900, "credit": 120000},
+}
+
+
+def publishable() -> str:
+    """The Stripe publishable key (pk_test_..., public by design). Set it to open Checkout inside the portal."""
+    key = os.getenv("STRIPE_PUBLISHABLE_KEY", "")
+    return key if key.startswith("pk_test_") else ""
+
+
+def plan_price(plan: str) -> str:
+    """The monthly price of a plan: found by lookup key, or created once."""
+    p = PLANS[plan]
+    key = f"{PLAN_KEY}{plan}_{p['fee']}"
+    found = stripe.Price.list(lookup_keys=[key], active=True).data
+    return found[0].id if found else stripe.Price.create(
+        product=stripe.Product.create(name=f"Third Hand {p['name']} plan").id, currency="usd", unit_amount=p["fee"],
+        lookup_key=key, recurring={"interval": "month"}).id
+
+
+def _session(base_url: str, **params) -> dict:
+    """Checkout for the OEM: embedded in the portal when a publishable key is set, else Stripe's hosted page."""
+    back = f"{base_url}/?view=maker&confirm={{CHECKOUT_SESSION_ID}}#billing"
+    if publishable():
+        s = stripe.checkout.Session.create(ui_mode="embedded_page", redirect_on_completion="never", **params)  # the portal polls /api/confirm
+        return {"id": s.id, "client_secret": s.client_secret}
+    s = stripe.checkout.Session.create(success_url=back, cancel_url=f"{base_url}/?view=maker#billing", **params)
+    return {"id": s.id, "url": s.url}
+
+
 def create_checkout(order: dict, base_url: str) -> dict:
     """Create a Stripe Checkout Session for a parts order and store its URL. Returns the updated order."""
     if not enabled():
@@ -124,50 +159,88 @@ def test_card_signup(oem: dict) -> dict:
     return store.oem(oem["id"])
 
 
-def signup_checkout(oem: dict, base_url: str) -> str:
-    """Checkout in subscription mode: saves the OEM's card and starts the metered subscription. Billing address required."""
+def plan_checkout(oem: dict, plan: str, base_url: str) -> dict:
+    """Subscribe the OEM: the plan fee (if any) plus the metered per-minute price, saving the card."""
     oem = ensure_customer(oem)
-    s = stripe.checkout.Session.create(
-        mode="subscription", customer=oem["stripe_customer"], line_items=[{"price": core()["price"]}],
-        billing_address_collection="required", metadata={"kind": "signup", "oem_id": str(oem["id"])},
-        success_url=f"{base_url}/?view=maker&confirm={{CHECKOUT_SESSION_ID}}", cancel_url=f"{base_url}/?view=maker",
-    )
-    return s.url
+    items = [{"price": core()["price"]}]
+    if PLANS[plan]["fee"]:
+        items.insert(0, {"price": plan_price(plan), "quantity": 1})
+    return _session(base_url, mode="subscription", customer=oem["stripe_customer"], line_items=items,
+                    billing_address_collection="required", metadata={"kind": "plan", "oem_id": str(oem["id"]), "plan": plan})
 
 
-def topup_checkout(oem: dict, cents: int, base_url: str) -> str:
+def topup_checkout(oem: dict, cents: int, base_url: str) -> dict:
     """One-time payment that becomes another credit grant."""
     oem = ensure_customer(oem)
-    s = stripe.checkout.Session.create(
-        mode="payment", customer=oem["stripe_customer"],
-        line_items=[{"quantity": 1, "price_data": {"currency": "usd", "unit_amount": cents, "product_data": {"name": "Third Hand credits"}}}],
-        metadata={"kind": "topup", "oem_id": str(oem["id"]), "cents": str(cents)},
-        success_url=f"{base_url}/?view=maker&confirm={{CHECKOUT_SESSION_ID}}", cancel_url=f"{base_url}/?view=maker",
-    )
-    return s.url
+    return _session(base_url, mode="payment", customer=oem["stripe_customer"],
+                    line_items=[{"quantity": 1, "price_data": {"currency": "usd", "unit_amount": cents, "product_data": {"name": "Third Hand credits"}}}],
+                    metadata={"kind": "topup", "oem_id": str(oem["id"]), "cents": str(cents)})
+
+
+def change_plan(oem: dict, plan: str) -> None:
+    """Move a subscribed OEM to another plan. A paid-for upgrade is invoiced now, prorated; its credits arrive with the invoice."""
+    sub = stripe.Subscription.retrieve(oem["stripe_subscription"])
+    cur = next((i for i in sub["items"].data if (i.price.lookup_key or "").startswith(PLAN_KEY)), None)
+    if not PLANS[plan]["fee"]:
+        if cur:
+            stripe.Subscription.modify(sub.id, items=[{"id": cur.id, "deleted": True}], proration_behavior="none")
+    else:
+        item = {"id": cur.id, "price": plan_price(plan)} if cur else {"price": plan_price(plan)}
+        stripe.Subscription.modify(sub.id, items=[item], proration_behavior="always_invoice", payment_behavior="error_if_incomplete")
+    store.set_oem(oem["id"], plan=plan)
+    _grant_plan_credits(store.oem(oem["id"]), stripe.Invoice.list(customer=oem["stripe_customer"], limit=12).data)
+
+
+_plan_by_price: dict = {}
+
+
+def _price_id(line) -> str:
+    """The Stripe price a line item was billed with (the field moved between API versions)."""
+    d = line.to_dict()
+    return (d.get("pricing") or {}).get("price_details", {}).get("price") or (d.get("price") or {}).get("id") or ""
+
+
+def _grant_plan_credits(oem: dict, invoices) -> None:
+    """Plan fees come back as usage credits: one grant per paid invoice line of a plan (the ref is the invoice id, so repeats are no-ops)."""
+    if not _plan_by_price:
+        _plan_by_price.update({plan_price(p): v for p, v in PLANS.items() if v["fee"]})
+    for inv in invoices:
+        if inv.status != "paid":
+            continue
+        cents = sum(plan["credit"] * line.amount // plan["fee"] for line in inv.lines.data
+                    if (plan := _plan_by_price.get(_price_id(line))))  # an upgrade nets its unused-time refund (a negative line) off the new credit
+        if cents:
+            grant_credits(oem, cents, "plan", f"plan-{inv.id}")
+
+
+def _meta(obj) -> dict:
+    return obj.metadata.to_dict() if obj.metadata else {}
 
 
 def confirm_session(session_id: str) -> str:
     """Apply a finished sign-up or top-up Checkout (the return URL calls this; no webhook needed). Returns what happened."""
     s = stripe.checkout.Session.retrieve(session_id, expand=["subscription"])
-    oem = store.oem(int(s.metadata.get("oem_id", 1)))
-    if s.metadata.get("kind") == "signup" and s.status == "complete" and s.subscription:
+    meta = _meta(s)
+    oem = store.oem(int(meta.get("oem_id", 1)))
+    if meta.get("kind") in ("signup", "plan") and s.status == "complete" and s.subscription:
         pm = s.subscription.default_payment_method
         if pm:  # the saved card also pays the one-off onboarding invoices
             stripe.Customer.modify(oem["stripe_customer"], invoice_settings={"default_payment_method": pm})
-        store.set_oem(oem["id"], stripe_subscription=s.subscription.id)
+        store.set_oem(oem["id"], stripe_subscription=s.subscription.id, plan=meta.get("plan") or "payg")
+        oem = store.oem(oem["id"])
+        _grant_plan_credits(oem, stripe.Invoice.list(customer=oem["stripe_customer"], limit=12).data)
         return "signed up"
-    if s.metadata.get("kind") == "topup" and s.payment_status == "paid":
-        return "credits added" if grant_credits(oem, int(s.metadata["cents"]), "top-up", s.id) else "already applied"
+    if meta.get("kind") == "topup" and s.payment_status == "paid":
+        return "credits added" if grant_credits(oem, int(meta["cents"]), "top-up", s.id) else "already applied"
     return "not completed"
 
 
-def purchase_machine(buyer_id: int, model: str) -> dict:
+def purchase_machine(buyer_id: int, model: str, site: str = "", country: str = "") -> dict:
     """A buyer purchases a machine from the OEM: the OEM is charged the onboarding fee, which becomes credits."""
     oem = store.oem()
     if enabled() and not (oem["stripe_customer"] and oem["stripe_subscription"]):
         raise ValueError(f"{oem['name']} has not signed up yet: it has no saved card")
-    machine = store.add_machine(buyer_id, model)
+    machine = store.add_machine(buyer_id, model, site, country)
     fee, ref = machine["fee_cents"], f"local-{machine['serial']}"
     try:
         if enabled():
@@ -185,6 +258,19 @@ def purchase_machine(buyer_id: int, model: str) -> dict:
     return {"machine": machine, "charged": enabled(), "invoice": ref, "credits": store.credit_summary()}
 
 
+def onboard_buyer(name: str, model: str, site: str, country: str) -> dict:
+    """Sign up a new buyer with their first machine: the buyer, the sale and the onboarding fee in one step (all undone on failure)."""
+    oem = store.oem()
+    if enabled() and not (oem["stripe_customer"] and oem["stripe_subscription"]):
+        raise ValueError(f"{oem['name']} has no payment method yet: choose a plan in Billing first")
+    buyer = store.add_buyer(name)
+    try:
+        return {**purchase_machine(buyer["id"], model, site, country), "buyer": buyer}
+    except Exception:
+        store.delete_buyer(buyer["id"])
+        raise
+
+
 def handle_webhook(payload: bytes, signature: str) -> None:
     """Verify and apply a Stripe webhook. Raises ValueError / SignatureVerificationError on bad input."""
     secret = os.getenv("STRIPE_WEBHOOK_SECRET")
@@ -193,12 +279,13 @@ def handle_webhook(payload: bytes, signature: str) -> None:
     event = stripe.Webhook.construct_event(payload, signature, secret)
     obj = event.data.object
     if event.type == "checkout.session.completed":
-        if obj.payment_status == "paid" and obj.metadata.get("order_id"):
-            store.set_order(int(obj.metadata["order_id"]), status="paid")
-        elif obj.metadata.get("kind") == "topup":
+        meta = _meta(obj)
+        if obj.payment_status == "paid" and meta.get("order_id"):
+            store.set_order(int(meta["order_id"]), status="paid")
+        elif meta.get("kind") in ("topup", "plan", "signup"):
             confirm_session(obj.id)
-    elif event.type == "invoice.paid" and obj.metadata.get("kind") == "onboarding":
-        oem = store.oem(int(obj.metadata["oem_id"]))
+    elif event.type == "invoice.paid" and _meta(obj).get("kind") == "onboarding":
+        oem = store.oem(int(_meta(obj)["oem_id"]))
         grant_credits(oem, obj.amount_paid, "onboarding", obj.id)
 
 
@@ -232,9 +319,11 @@ def invoice_preview(oem: dict) -> dict | None:
 def recent_invoices(oem: dict) -> list[dict]:
     if not (enabled() and oem["stripe_customer"]):
         return []
+    invs = stripe.Invoice.list(customer=oem["stripe_customer"], limit=12).data
+    _grant_plan_credits(oem, invs)  # a renewal or an upgrade is noticed here: no webhook needed
     return [{"id": inv.id, "reason": inv.billing_reason, "status": inv.status, "subtotal": inv.subtotal, "total": inv.total,
-             "due": inv.amount_due, "lines": _lines(inv)}
-            for inv in stripe.Invoice.list(customer=oem["stripe_customer"], limit=6).data if inv.status != "draft"]
+             "due": inv.amount_due, "lines": _lines(inv), "created": inv.created}
+            for inv in invs if inv.status != "draft"][:6]
 
 
 def clock_state(oem: dict) -> dict | None:
@@ -271,7 +360,7 @@ def reset_demo() -> None:
     store.run("delete from sessions where oem_id = 1")
     seeded = tuple(m[0] for m in store.SEED_MACHINES)
     store.run(f"delete from machines where serial not in ({','.join('?' * len(seeded))})", *seeded)  # machines sold during the demo
-    store.set_oem(1, stripe_customer=None, stripe_subscription=None, stripe_clock=None)
+    store.set_oem(1, stripe_customer=None, stripe_subscription=None, stripe_clock=None, plan=None)
 
 
 if __name__ == "__main__":

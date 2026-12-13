@@ -8,7 +8,9 @@ GET  /api/order?id=                          -> order status (asks Stripe if sti
 POST /stripe/webhook                         -> checkout.session.completed marks the order paid
 GET  /api/dashboard                          -> OEM dashboard: credits, usage per buyer, fleet, invoices, clock
 POST /api/purchase        {buyer_id, model}  -> a buyer purchases a machine: OEM pays the onboarding fee, it becomes credits
-POST /api/oem/signup | /api/oem/topup {cents} -> Stripe Checkout URL (save the OEM's card | buy more credits)
+POST /api/oem/plan {plan} | /api/oem/topup {cents} -> Checkout (embedded client_secret, or a URL) | a plan swap
+POST /api/onboard {name, model, site, country} -> a new buyer with a first machine, the onboarding fee charged
+GET  /api/config                              -> the Stripe publishable key for in-portal checkout
 GET  /api/confirm?session=                   -> apply a finished sign-up or top-up Checkout
 POST /api/clock/advance                      -> sandbox: jump the OEM's test clock to month end
 
@@ -104,6 +106,8 @@ async def dashboard(request: web.Request) -> web.Response:
     d["stripe"] = billing.enabled()
     d["cents_per_minute"] = billing.CENTS_PER_MINUTE
     d["signed_up"] = bool(o["stripe_subscription"])
+    d["plan"] = (o["plan"] or "payg") if d["signed_up"] else None
+    d["plans"] = billing.PLANS
     try:
         d["invoice"] = await asyncio.to_thread(billing.invoice_preview, o)
         d["invoices"] = await asyncio.to_thread(billing.recent_invoices, o)
@@ -134,7 +138,8 @@ async def purchase(request: web.Request) -> web.Response:
     buyer_id, model = data.get("buyer_id"), data.get("model")
     if not store.rows("select 1 from products where oem_id = 1 and model = ?", model) or not store.rows("select 1 from buyers where id = ?", buyer_id):
         return web.json_response({"error": "unknown buyer or model"}, status=400)
-    return await stripe_call(billing.purchase_machine, buyer_id, model)
+    site, country = (str(data.get(k, "")).strip()[:80] for k in ("site", "country"))
+    return await stripe_call(billing.purchase_machine, buyer_id, model, site, country)
 
 
 def bad(msg: str, status: int = 400) -> web.Response:
@@ -254,11 +259,28 @@ async def demo_usage(request: web.Request) -> web.Response:
     return web.json_response({"sessions": len(made), "minutes": sum(m for _, m in made)})
 
 
-async def signup(request: web.Request) -> web.Response:
-    if not billing.enabled():
-        return web.json_response({"error": "Stripe is off"}, status=400)
+async def plan(request: web.Request) -> web.Response:
+    """Choose a plan: Checkout for a new subscriber, a plan swap for one that already pays."""
+    name = (await body(request)).get("plan")
+    if not billing.enabled() or name not in billing.PLANS:
+        return bad("Stripe is off, or unknown plan")
     base, oem = base_url(request), store.oem()
-    return await stripe_call(lambda: {"url": billing.signup_checkout(oem, base)})
+    if oem["stripe_subscription"]:
+        return await stripe_call(lambda: billing.change_plan(oem, name) or {"changed": True, "plan": name})
+    return await stripe_call(lambda: billing.plan_checkout(oem, name, base))
+
+
+async def config(request: web.Request) -> web.Response:
+    return web.json_response({"stripe_pk": billing.publishable()})
+
+
+async def onboard(request: web.Request) -> web.Response:
+    d = await body(request)
+    name, site, country = (str(d.get(k, "")).strip()[:80] for k in ("name", "site", "country"))
+    model = d.get("model")
+    if not name or not store.rows("select 1 from products where oem_id = 1 and model = ?", model):
+        return bad("buyer name and a valid product are required")
+    return await stripe_call(billing.onboard_buyer, name, model, site, country)
 
 
 async def topup(request: web.Request) -> web.Response:
@@ -266,7 +288,7 @@ async def topup(request: web.Request) -> web.Response:
     if not billing.enabled() or not isinstance(cents, int) or not 1000 <= cents <= 100000:
         return web.json_response({"error": "Stripe is off, or the top-up is outside $10 to $1000"}, status=400)
     base, oem = base_url(request), store.oem()
-    return await stripe_call(lambda: {"url": billing.topup_checkout(oem, cents, base)})
+    return await stripe_call(lambda: billing.topup_checkout(oem, cents, base))
 
 
 async def confirm(request: web.Request) -> web.Response:
@@ -348,7 +370,7 @@ def make_app() -> web.Application:
         web.get("/voice", voice_ws), web.get("/api/machine", machine), web.get("/api/catalog", catalog),
         web.get("/api/order", order), web.get("/api/dashboard", dashboard),
         web.post("/api/checkout", checkout), web.post("/api/purchase", purchase), web.get("/api/confirm", confirm),
-        web.post("/api/oem/signup", signup),
+        web.post("/api/oem/plan", plan), web.get("/api/config", config), web.post("/api/onboard", onboard),
         web.post("/api/oem/profile", profile), web.post("/api/buyers", buyers), web.post("/api/products", products),
         web.get("/api/product", product_get), web.post("/api/product", product_save), web.post("/api/product/delete", product_delete),
         web.post("/api/docs", doc_add), web.get("/api/doc", doc_file), web.post("/api/doc/delete", doc_delete),

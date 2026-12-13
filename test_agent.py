@@ -157,3 +157,21 @@ made = store.seed_usage()
 assert sum(m for _, m in made) == 100 and {b["label"]: b["minutes"] for b in store.dashboard()["buyers"]}["B"] == 60
 assert store.dashboard()["daily"] and n0 > 0
 print("portal ok")
+
+# --- onboarding a new buyer, parts orders with who ordered ---
+nb = len(store.dashboard()["buyers"])
+r = billing.onboard_buyer("Delta Shipyard", "Large pump", "Port yard 3", "Ghana")
+assert r["buyer"]["name"] == "Delta Shipyard" and r["machine"]["site"] == "Port yard 3" and r["machine"]["fee_cents"] == 20000 and r["machine"]["serial"].startswith("LPM-")
+assert len(store.dashboard()["buyers"]) == nb + 1
+try:
+    billing.onboard_buyer("Ghost Ltd", "No such product", "x", "y")
+    raise SystemExit("onboarded with an unknown product")
+except Exception as e:
+    assert not isinstance(e, SystemExit)
+assert len(store.dashboard()["buyers"]) == nb + 1, "a failed onboarding must not leave a buyer behind"
+o = store.add_order(r["machine"]["serial"], "bearing_kit", 2)
+placed = store.order_list()[0]
+assert placed["id"] == o["id"] and placed["buyer"] == "Delta Shipyard" and placed["cents"] == 11800 and placed["site"] == "Port yard 3" and "Bearing kit" in placed["name"]
+assert store.dashboard()["onboarded"] >= 3
+assert billing.PLANS["growth"]["credit"] > billing.PLANS["growth"]["fee"] and billing.PLANS["payg"]["fee"] == 0
+print("onboarding ok")

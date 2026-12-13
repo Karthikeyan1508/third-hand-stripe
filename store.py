@@ -38,7 +38,7 @@ CATALOG = {
 
 SCHEMA = """
 create table if not exists oems (id integer primary key, name text, city text, stripe_customer text, stripe_subscription text,
-  stripe_clock text);
+  stripe_clock text, plan text);
 create table if not exists buyers (id integer primary key, oem_id integer, label text, name text);
 create table if not exists credits (id integer primary key, oem_id integer, cents integer, source text, ref text unique, created real);
 create table if not exists products (id integer primary key, oem_id integer, name text, model text, prefix text, category text,
@@ -78,7 +78,7 @@ def db() -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
     for table, column, decl in [("machines", "buyer_id", "integer"), ("machines", "fee_cents", "integer"),
-                                ("sessions", "buyer_id", "integer"), ("sessions", "oem_id", "integer")]:
+                                ("sessions", "buyer_id", "integer"), ("sessions", "oem_id", "integer"), ("oems", "plan", "text")]:
         _add_column(con, table, column, decl)  # upgrades a database made before the OEM model
     if not con.execute("select 1 from oems limit 1").fetchone():
         con.execute("insert into oems (id, name, city) values (1, ?, 'Dubai')", (OEM_NAME,))
@@ -193,7 +193,7 @@ def session_oem(sid: int) -> dict | None:
     return found[0] if found else None
 
 
-def add_machine(buyer_id: int, model: str) -> dict:
+def add_machine(buyer_id: int, model: str, site: str = "", country: str = "") -> dict:
     """Sell a machine to a buyer. Returns the new machine; the caller charges its onboarding fee."""
     p = rows("select * from products where oem_id = 1 and model = ?", model)[0]
     prefix, fee = p["prefix"], p["fee_cents"]
@@ -202,8 +202,25 @@ def add_machine(buyer_id: int, model: str) -> dict:
     serial = f"{prefix}-{time.strftime('%y%m')}-{n:04d}"
     with db() as con:
         con.execute("insert into machines (serial, model, owner, site, country, installed, buyer_id, fee_cents) values (?,?,?,?,?,?,?,?)",
-                    (serial, model, b["name"], "Site to be confirmed", "", time.strftime("%Y-%m-%d"), buyer_id, fee))
+                    (serial, model, b["name"], site or "Site to be confirmed", country, time.strftime("%Y-%m-%d"), buyer_id, fee))
     return machine(serial)
+
+
+def delete_buyer(bid: int) -> None:
+    if rows("select 1 from machines where buyer_id = ?", bid):
+        raise ValueError("this buyer has machines")
+    run("delete from buyers where id = ? and oem_id = 1", bid)
+
+
+def order_list(limit: int = 100) -> list[dict]:
+    """Parts orders with who placed them: the buyer that owns the machine the technician was working on."""
+    out = rows("""select o.id, o.serial, o.sku, o.qty, o.cents, o.status, o.created, m.site, m.country, m.model,
+                  b.id buyer_id, b.label, b.name buyer from orders o
+                  left join machines m on m.serial = o.serial left join buyers b on b.id = m.buyer_id
+                  order by o.created desc limit ?""", limit)
+    for o in out:
+        o["name"] = CATALOG.get(o["sku"], {}).get("name", o["sku"])
+    return out
 
 
 def add_buyer(name: str) -> dict:
@@ -337,6 +354,8 @@ def dashboard() -> dict:
         "oem": oem(),
         "credits": credit_summary(),
         "products": products(),
+        "order_list": order_list(),
+        "onboarded": rows("select count(*) n from credits where source = 'onboarding'")[0]["n"],
         "buyers": rows("""select b.id, b.label, b.name,
                           (select count(*) from machines m where m.buyer_id = b.id) machines,
                           coalesce((select sum(s.minutes) from sessions s where s.buyer_id = b.id), 0) minutes,
