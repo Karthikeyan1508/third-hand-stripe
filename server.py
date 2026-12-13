@@ -20,6 +20,7 @@ import hmac
 import logging
 import os
 from pathlib import Path
+from urllib.parse import quote
 
 import aiohttp
 import stripe
@@ -34,6 +35,7 @@ import voice
 ROOT = Path(__file__).parent
 os.chdir(ROOT)  # run from anywhere
 load_dotenv(".env.local")
+logger = logging.getLogger("third-hand")
 PORT = int(os.getenv("PORT", "8000"))
 HOST = os.getenv("HOST", "127.0.0.1")  # 0.0.0.0 when deployed
 ORIGINS = {o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()}  # browser origins of the hosted UI
@@ -130,9 +132,126 @@ async def stripe_call(fn, *args) -> web.Response:
 async def purchase(request: web.Request) -> web.Response:
     data = await body(request)
     buyer_id, model = data.get("buyer_id"), data.get("model")
-    if model not in store.MODELS or not store.rows("select 1 from buyers where id = ?", buyer_id):
+    if not store.rows("select 1 from products where oem_id = 1 and model = ?", model) or not store.rows("select 1 from buyers where id = ?", buyer_id):
         return web.json_response({"error": "unknown buyer or model"}, status=400)
     return await stripe_call(billing.purchase_machine, buyer_id, model)
+
+
+def bad(msg: str, status: int = 400) -> web.Response:
+    return web.json_response({"error": msg}, status=status)
+
+
+async def stored(fn, *args) -> web.Response:
+    """Run a store function off the loop; its ValueError is the user's mistake (400), not a crash."""
+    try:
+        return web.json_response(await asyncio.to_thread(fn, *args))
+    except ValueError as e:
+        return bad(str(e))
+
+
+def num(value) -> int:
+    return int(value) if str(value or "").isdigit() else 0
+
+
+def clean_product(d: dict) -> dict:
+    out = {}
+    if "name" in d:
+        out["name"] = str(d["name"]).strip()[:60]
+        if not out["name"]:
+            raise ValueError("name is required")
+    if "category" in d:
+        out["category"] = str(d["category"]).strip()[:30]
+    if "description" in d:
+        out["description"] = str(d["description"])[:300]
+    if "fee_cents" in d:
+        if not isinstance(d["fee_cents"], int) or not 0 <= d["fee_cents"] <= 1_000_000:
+            raise ValueError("onboarding fee must be between $0 and $10,000")
+        out["fee_cents"] = d["fee_cents"]
+    if "manual" in d:
+        if len(str(d["manual"])) > store.MAX_MANUAL:
+            raise ValueError(f"the manual can be at most {store.MAX_MANUAL} characters: the agent reads all of it on every call")
+        out["manual"] = str(d["manual"])
+    return out
+
+
+async def profile(request: web.Request) -> web.Response:
+    d = await body(request)
+    name, city = str(d.get("name", "")).strip()[:80], str(d.get("city", "")).strip()[:60]
+    if not name:
+        return bad("company name is required")
+    await asyncio.to_thread(store.set_oem, 1, name=name, city=city)
+    return web.json_response({"ok": True})
+
+
+async def buyers(request: web.Request) -> web.Response:
+    name = str((await body(request)).get("name", "")).strip()[:80]
+    return await stored(store.add_buyer, name) if name else bad("buyer name is required")
+
+
+async def products(request: web.Request) -> web.Response:
+    d = await body(request)
+    try:
+        c = clean_product({"name": d.get("name", ""), "category": d.get("category", ""), "description": d.get("description", ""),
+                           "fee_cents": d.get("fee_cents", 10000)})
+    except ValueError as e:
+        return bad(str(e))
+    return await stored(lambda: store.add_product(c["name"], c["category"], c["fee_cents"], c["description"]))
+
+
+async def product_get(request: web.Request) -> web.Response:
+    p = await asyncio.to_thread(store.product, num(request.query.get("id")))
+    return web.json_response(p) if p else bad("unknown product", 404)
+
+
+async def product_save(request: web.Request) -> web.Response:
+    d = await body(request)
+    try:
+        fields = clean_product(d)
+    except ValueError as e:
+        return bad(str(e))
+    return await stored(lambda: store.save_product(num(d.get("id")), **fields))
+
+
+async def product_delete(request: web.Request) -> web.Response:
+    pid = num((await body(request)).get("id"))
+    return await stored(lambda: store.delete_product(pid) or {"ok": True})
+
+
+async def doc_add(request: web.Request) -> web.Response:
+    data = await request.read()
+    return await stored(store.add_doc, num(request.query.get("product")), request.query.get("name", "file"), data)
+
+
+INLINE = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "application/pdf"}
+
+
+async def doc_file(request: web.Request) -> web.Response:
+    d = await asyncio.to_thread(store.doc, num(request.query.get("id")))
+    if not d:
+        return bad("unknown file", 404)
+    inline = d["mime"] in INLINE and not request.query.get("download")
+    headers = {"Content-Disposition": f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{quote(d['name'])}",
+               "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'"}
+    return web.Response(body=d["data"], content_type=d["mime"], headers=headers)
+
+
+async def doc_delete(request: web.Request) -> web.Response:
+    pid = num((await body(request)).get("id"))
+    return await stored(lambda: store.delete_doc(pid) or {"ok": True})
+
+
+async def demo_usage(request: web.Request) -> web.Response:
+    """Sandbox demo: fill two weeks of usage for buyers A, B and C, metered to Stripe like real sessions."""
+    try:
+        made = await asyncio.to_thread(store.seed_usage)
+    except ValueError as e:
+        return bad(str(e))
+    for sid, minutes in made:
+        try:
+            await asyncio.to_thread(billing.meter_minutes, sid, minutes)
+        except Exception as e:  # the minutes are stored; a missing meter event only affects the Stripe invoice
+            logger.warning("demo meter event failed for session %s: %s", sid, e)
+    return web.json_response({"sessions": len(made), "minutes": sum(m for _, m in made)})
 
 
 async def signup(request: web.Request) -> web.Response:
@@ -223,13 +342,17 @@ async def http_session(app: web.Application):
 
 
 def make_app() -> web.Application:
-    app = web.Application(middlewares=[guard])
+    app = web.Application(middlewares=[guard], client_max_size=store.MAX_DOC + 64 * 1024)
     app.cleanup_ctx.append(http_session)
     app.add_routes([
         web.get("/voice", voice_ws), web.get("/api/machine", machine), web.get("/api/catalog", catalog),
         web.get("/api/order", order), web.get("/api/dashboard", dashboard),
         web.post("/api/checkout", checkout), web.post("/api/purchase", purchase), web.get("/api/confirm", confirm),
-        web.post("/api/oem/signup", signup), web.post("/api/oem/topup", topup),
+        web.post("/api/oem/signup", signup),
+        web.post("/api/oem/profile", profile), web.post("/api/buyers", buyers), web.post("/api/products", products),
+        web.get("/api/product", product_get), web.post("/api/product", product_save), web.post("/api/product/delete", product_delete),
+        web.post("/api/docs", doc_add), web.get("/api/doc", doc_file), web.post("/api/doc/delete", doc_delete),
+        web.post("/api/demo/usage", demo_usage), web.post("/api/oem/topup", topup),
         web.post("/api/clock/advance", advance_clock), web.post("/stripe/webhook", webhook), ])
     if (ROOT / "ui" / "dist").exists():  # the hosted backend has no UI build; Vercel serves it
         app.router.add_get("/", index)

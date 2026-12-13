@@ -28,6 +28,18 @@ async def main():
         assert (await c.get("/voice", headers={"Origin": "https://evil.example"})).status == 403
         assert (await c.get("/voice")).status == 401
         assert (await c.post("/stripe/webhook", data=b"{}")).status == 400  # reached the handler: Stripe signs this route
+        h = {"X-Demo-Key": "pw"}
+        pid = (await (await c.get("/api/catalog", headers=h)).json()) and store.products()[0]["id"]
+        up = await c.post(f"/api/docs?product={pid}&name=part.svg", data=b"<svg onload=alert(1)/>", headers=h)
+        assert up.status == 200, await up.text()
+        got = await c.get(f"/api/doc?id={(await up.json())['id']}&key=pw")  # <img src> cannot send headers: the key rides in the URL
+        assert got.status == 200 and "sandbox" in got.headers["Content-Security-Policy"] and got.headers["X-Content-Type-Options"] == "nosniff"
+        assert (await c.post(f"/api/docs?product={pid}&name=a.pdf", data=b"x" * (store.MAX_DOC + 1), headers=h)).status in (400, 413)
+        assert (await c.post("/api/product", json={"id": pid, "manual": "x" * (store.MAX_MANUAL + 1)}, headers=h)).status == 400
+        assert (await c.post("/api/product", json={"id": pid, "fee_cents": -5}, headers=h)).status == 400
+        assert (await c.post("/api/product", json={"id": pid, "manual": "# edited"}, headers=h)).status == 200
+        assert (await c.get(f"/api/product?id={pid}", headers=h)).status == 200
+        assert (await c.post("/api/buyers", json={"name": " "}, headers=h)).status == 400
         server.LOCKED, server.OPEN = False, True  # same as DEMO_OPEN=1
         assert (await c.get("/api/catalog")).status == 200
         server.LOCKED, server.OPEN = True, False

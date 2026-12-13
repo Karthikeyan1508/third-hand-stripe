@@ -35,7 +35,7 @@ asyncio.run(main())
 # Manual must cover every part the 3D model has, and be in the agent's prompt.
 for pid in agent.PARTS:
     assert pid in agent.MANUAL, f"manual misses part {pid}"
-assert "SERVICE MANUAL" in agent.INSTRUCTIONS
+assert "SERVICE MANUAL" in agent.ThirdHand("").instructions
 print("manual ok")
 
 # --- Stripe x OpenAI layer: repair log, orders, billing rule (temp DB, Stripe off) ---
@@ -114,3 +114,46 @@ assert not store.add_credit(1, 5, "x", f"local-{sold['machine']['serial']}")  # 
 use("unknown-serial", 5)  # no machine, no OEM: nobody is billed
 assert store.credit_summary()["minutes"] == 120
 print("oem credits ok")
+
+# --- OEM portal: products, knowledge base, files, buyers, demo usage ---
+prods = {p["name"]: p for p in store.products()}
+assert set(prods) == {"TH-132M", "Pump", "Large pump", "Compressor"} and prods["TH-132M"]["manual_chars"] > 3000
+tw = store.add_product("Twin screw", "Compressor", 25000, "test product")
+assert tw["prefix"] == "TWI" and store.add_machine(1, "Twin screw")["fee_cents"] == 25000
+try:
+    store.add_product("Twin screw", "", 1, "")
+    raise SystemExit("duplicate product accepted")
+except ValueError:
+    pass
+sn = store.add_machine(2, "Pump")["serial"]
+assert "6 bar BOILER LIMIT" not in agent.ThirdHand(sn).instructions
+store.save_product(prods["Pump"]["id"], manual="# Pump\n- Boiler limit: 6 bar BOILER LIMIT.")
+assert "6 bar BOILER LIMIT" in agent.ThirdHand(sn).instructions and "Rated current" not in agent.ThirdHand(sn).instructions  # the OEM's edit is what the agent reads
+assert "14.5 A" in agent.ThirdHand("TH132-2407-0193").instructions  # the motor keeps its own manual
+assert "6 bar BOILER LIMIT" not in agent.ThirdHand("").instructions and "Rated current" in agent.ThirdHand("").instructions  # unknown machine: built-in manual
+store.save_product(prods["Pump"]["id"], name="Pump X")  # rename keeps sold machines attached
+assert store.machine(sn)["model"] == "Pump X" and "6 bar BOILER LIMIT" in agent.ThirdHand(sn).instructions
+try:
+    store.delete_product(prods["Pump"]["id"])
+    raise SystemExit("deleted a product with machines in the field")
+except ValueError:
+    pass
+d = store.add_doc(tw["id"], "../../evil.svg", b"<svg/>")
+assert d["name"] == "evil.svg" and d["kind"] == "diagram" and store.add_doc(tw["id"], "x.step", b"1")["kind"] == "cad"
+try:
+    store.add_doc(tw["id"], "big.pdf", b"0" * (store.MAX_DOC + 1))
+    raise SystemExit("oversized file accepted")
+except ValueError:
+    pass
+assert store.add_buyer("Delta Mining")["label"] == "D"
+n0 = store.credit_summary()["minutes"]
+try:
+    store.seed_usage()
+    raise SystemExit("seeded over existing usage")
+except ValueError:
+    pass
+store.run("delete from sessions")
+made = store.seed_usage()
+assert sum(m for _, m in made) == 100 and {b["label"]: b["minutes"] for b in store.dashboard()["buyers"]}["B"] == 60
+assert store.dashboard()["daily"] and n0 > 0
+print("portal ok")

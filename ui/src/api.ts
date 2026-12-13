@@ -4,6 +4,7 @@ const BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replac
 const KEY = 'th-demo-key'
 let asking: Promise<boolean> | null = null // one prompt even when several requests hit 401 together
 
+export const apiUrl = (path: string) => BASE + path
 export const demoKey = () => localStorage.getItem(KEY) ?? ''
 export const wsUrl = (path: string) =>
   (BASE ? BASE.replace(/^http/, 'ws') : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}`) + path

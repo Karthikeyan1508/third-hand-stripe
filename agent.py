@@ -90,8 +90,6 @@ Parts of this motor:
 
 Guided procedure available: replace the drive-end bearing, {len(STEPS)} steps.
 
-=== SERVICE MANUAL ===
-{MANUAL}
 """
 
 
@@ -170,7 +168,8 @@ async def no_viewer(command: dict) -> str:
 
 class ThirdHand:
     def __init__(self, serial: str = "") -> None:
-        self.instructions = INSTRUCTIONS + machine_context(serial)
+        # the OEM's own manual for this product (edited in its portal) wins over the built-in motor manual
+        self.instructions = INSTRUCTIONS + "\n=== SERVICE MANUAL ===\n" + (store.knowledge(serial) or MANUAL) + "\n" + machine_context(serial)
         self.serial = serial
         self.step = -1  # index into STEPS; -1 = guide not started
         self.send: Callable[[dict], Awaitable[str]] = no_viewer  # voice.py swaps in the browser link

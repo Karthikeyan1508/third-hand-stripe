@@ -13,12 +13,16 @@ DB = Path(__file__).parent / "data" / "third_hand.db"
 # The fee becomes credits; every guided repair-minute any of its buyers uses burns those credits; the rest is overage.
 CENTS_PER_MINUTE = 100  # $1.00 per guided repair-minute, billed to the OEM
 OEM_NAME = "Gulf Pump Services LLC"
-MODELS = {  # model -> (serial prefix, onboarding fee in cents)
-    "TH-132M": ("TH132", 10000),
-    "Pump": ("PMP", 10000),
-    "Large pump": ("LPM", 20000),
-    "Compressor": ("CMP", 30000),
-}
+KB = Path(__file__).parent / "knowledge"
+SEED_PRODUCTS = [  # name, serial prefix, category, onboarding fee in cents, description, manual file
+    ("TH-132M", "TH132", "Motor", 10000, "IEC 132M, 7.5 kW, 4-pole TEFC induction motor", Path(__file__).parent / "ui" / "public" / "manual.md"),
+    ("Pump", "PMP", "Pump", 10000, "Close-coupled end-suction centrifugal pump, 60 m3/h", KB / "pump.md"),
+    ("Large pump", "LPM", "Pump", 20000, "Split-case double-suction pump, 400 m3/h", KB / "large-pump.md"),
+    ("Compressor", "CMP", "Compressor", 30000, "Oil-injected screw compressor, 15 m3/min", KB / "compressor.md"),
+]
+MAX_MANUAL = 30000  # characters: the agent reads the whole manual on every call
+MAX_DOC = 2 * 1024 * 1024  # bytes per uploaded file; shortcut: files live in SQLite, move them to object storage when they grow
+MAX_DOCS = 20  # per product
 
 # Parts a technician can order. Keys are part ids (engine.ts) or kits. Prices in US cents.
 CATALOG = {
@@ -37,6 +41,9 @@ create table if not exists oems (id integer primary key, name text, city text, s
   stripe_clock text);
 create table if not exists buyers (id integer primary key, oem_id integer, label text, name text);
 create table if not exists credits (id integer primary key, oem_id integer, cents integer, source text, ref text unique, created real);
+create table if not exists products (id integer primary key, oem_id integer, name text, model text, prefix text, category text,
+  fee_cents integer, description text default '', manual text default '', updated real);
+create table if not exists docs (id integer primary key, product_id integer, name text, kind text, mime text, size integer, data blob, created real);
 create table if not exists machines (serial text primary key, model text, owner text, site text, country text, installed text);
 create table if not exists repairs (id integer primary key, serial text, part text, symptom text, fix text, created real);
 create table if not exists orders (id integer primary key, serial text, sku text, qty integer, cents integer,
@@ -87,7 +94,12 @@ def db() -> sqlite3.Connection:
             [(s, p, sy, f, now - days * 86400) for s, p, sy, f, days in SEED_REPAIRS],
         )
         con.commit()
-    con.execute("update machines set fee_cents = ? where fee_cents is null", (MODELS["TH-132M"][1],))
+    if not con.execute("select 1 from products limit 1").fetchone():
+        for name, prefix, category, fee, desc, file in SEED_PRODUCTS:
+            manual = file.read_text(encoding="utf-8") if file.exists() else ""
+            con.execute("insert into products (oem_id, name, model, prefix, category, fee_cents, description, manual, updated) values (1,?,?,?,?,?,?,?,?)",
+                        (name, name, prefix, category, fee, desc, manual, time.time()))
+    con.execute("update machines set fee_cents = ? where fee_cents is null", (SEED_PRODUCTS[0][3],))
     con.execute("update machines set buyer_id = (select id from buyers where buyers.name = machines.owner) where buyer_id is null")
     con.commit()
     return con
@@ -183,7 +195,8 @@ def session_oem(sid: int) -> dict | None:
 
 def add_machine(buyer_id: int, model: str) -> dict:
     """Sell a machine to a buyer. Returns the new machine; the caller charges its onboarding fee."""
-    prefix, fee = MODELS[model]
+    p = rows("select * from products where oem_id = 1 and model = ?", model)[0]
+    prefix, fee = p["prefix"], p["fee_cents"]
     b = rows("select * from buyers where id = ?", buyer_id)[0]
     n = len(rows("select serial from machines where serial like ?", prefix + "-%")) + 1
     serial = f"{prefix}-{time.strftime('%y%m')}-{n:04d}"
@@ -191,6 +204,115 @@ def add_machine(buyer_id: int, model: str) -> dict:
         con.execute("insert into machines (serial, model, owner, site, country, installed, buyer_id, fee_cents) values (?,?,?,?,?,?,?,?)",
                     (serial, model, b["name"], "Site to be confirmed", "", time.strftime("%Y-%m-%d"), buyer_id, fee))
     return machine(serial)
+
+
+def add_buyer(name: str) -> dict:
+    n = len(rows("select id from buyers where oem_id = 1"))
+    label = chr(65 + n) if n < 26 else f"B{n + 1}"
+    bid = run("insert into buyers (oem_id, label, name) values (1, ?, ?)", label, name)
+    return rows("select * from buyers where id = ?", bid)[0]
+
+
+PRODUCT_COLS = "id, name, model, prefix, category, fee_cents, description, length(manual) manual_chars, updated"
+
+
+def products() -> list[dict]:
+    return rows(f"""select {PRODUCT_COLS},
+                    (select count(*) from docs d where d.product_id = p.id) docs,
+                    (select count(*) from machines m where m.model = p.model) machines
+                    from products p where oem_id = 1 order by id""")
+
+
+def product(pid: int) -> dict | None:
+    found = rows("select * from products where oem_id = 1 and id = ?", pid)
+    if not found:
+        return None
+    return {**found[0], "files": rows("select id, name, kind, mime, size, created from docs where product_id = ? order by id", pid)}
+
+
+def add_product(name: str, category: str, fee_cents: int, description: str) -> dict:
+    if rows("select 1 from products where oem_id = 1 and model = ?", name):
+        raise ValueError(f"a product named {name} already exists")
+    stem = "".join(c for c in name.upper() if c.isalnum())[:3] or "PRD"
+    prefix = stem if not rows("select 1 from products where prefix = ?", stem) else f"{stem[:2]}{len(products())}"
+    pid = run("insert into products (oem_id, name, model, prefix, category, fee_cents, description, manual, updated) values (1,?,?,?,?,?,?,'',?)",
+              name, name, prefix, category, fee_cents, description, time.time())
+    return product(pid)
+
+
+def save_product(pid: int, **fields) -> dict:
+    """Edit a product. Renaming keeps the machines already sold under the old model name."""
+    p = product(pid)
+    if not p:
+        raise ValueError("unknown product")
+    if "name" in fields and fields["name"] != p["name"]:
+        if rows("select 1 from products where oem_id = 1 and model = ? and id != ?", fields["name"], pid):
+            raise ValueError(f"a product named {fields['name']} already exists")
+        run("update machines set model = ? where model = ?", fields["name"], p["model"])
+        fields["model"] = fields["name"]
+    fields["updated"] = time.time()
+    run(f"update products set {', '.join(f'{k} = ?' for k in fields)} where id = ?", *fields.values(), pid)
+    return product(pid)
+
+
+def delete_product(pid: int) -> None:
+    p = product(pid)
+    if p and rows("select 1 from machines where model = ?", p["model"]):
+        raise ValueError("machines of this product are in the field; edit it instead")
+    run("delete from docs where product_id = ?", pid)
+    run("delete from products where id = ? and oem_id = 1", pid)
+
+
+DOC_KINDS = {"cad": {"dwg", "dxf", "step", "stp", "iges", "igs", "stl", "obj"}, "diagram": {"png", "jpg", "jpeg", "gif", "webp", "svg"}}
+DOC_MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "svg": "image/svg+xml", "pdf": "application/pdf"}
+
+
+def add_doc(pid: int, name: str, data: bytes) -> dict:
+    if not product(pid):
+        raise ValueError("unknown product")
+    if not data or len(data) > MAX_DOC:
+        raise ValueError(f"file must be 1 byte to {MAX_DOC // 1024 // 1024} MB")
+    if rows("select count(*) n from docs where product_id = ?", pid)[0]["n"] >= MAX_DOCS:
+        raise ValueError(f"at most {MAX_DOCS} files per product")
+    name = Path(name).name[:120] or "file"
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    kind = next((k for k, exts in DOC_KINDS.items() if ext in exts), "document")
+    did = run("insert into docs (product_id, name, kind, mime, size, data, created) values (?,?,?,?,?,?,?)",
+              pid, name, kind, DOC_MIME.get(ext, "application/octet-stream"), len(data), data, time.time())
+    return rows("select id, name, kind, mime, size, created from docs where id = ?", did)[0]
+
+
+def doc(did: int) -> dict | None:
+    found = rows("select * from docs where id = ?", did)
+    return found[0] if found else None
+
+
+def delete_doc(did: int) -> None:
+    run("delete from docs where id = ?", did)
+
+
+def knowledge(serial: str) -> str | None:
+    """The OEM-edited manual for the product this machine is, or None (the agent then uses the built-in motor manual)."""
+    found = rows("select p.manual from machines m join products p on p.model = m.model and p.oem_id = 1 where m.serial = ?", serial)
+    return found[0]["manual"].strip() or None if found else None
+
+
+DEMO_USAGE = {"A": [(12, 4), (6, 3), (2, 3)], "B": [(13, 12), (11, 9), (9, 8), (7, 10), (5, 6), (3, 9), (1, 6)], "C": [(10, 8), (8, 6), (4, 9), (0, 7)]}
+
+
+def seed_usage() -> list[tuple[int, int]]:
+    """Sandbox demo: two weeks of guided sessions for buyers A, B, C (10, 60 and 30 minutes). Returns (session id, minutes)."""
+    if rows("select 1 from sessions limit 1"):
+        raise ValueError("usage already exists; reset the demo first")
+    out, now = [], time.time()
+    for b in rows("select id, label from buyers where oem_id = 1"):
+        m = rows("select serial from machines where buyer_id = ? order by serial limit 1", b["id"])
+        for days, minutes in DEMO_USAGE.get(b["label"], []) if m else []:
+            started, seconds = now - days * 86400 - 3600, minutes * 60 - 10
+            sid = run("insert into sessions (serial, buyer_id, oem_id, started, ended, seconds, minutes, outcome) values (?,?,1,?,?,?,?,'ok')",
+                      m[0]["serial"], b["id"], started, started + seconds, seconds, minutes)
+            out.append((sid, minutes))
+    return out
 
 
 def add_credit(oem_id: int, cents: int, source: str, ref: str) -> bool:
@@ -214,14 +336,20 @@ def dashboard() -> dict:
     return {
         "oem": oem(),
         "credits": credit_summary(),
-        "models": {k: v[1] for k, v in MODELS.items()},
+        "products": products(),
         "buyers": rows("""select b.id, b.label, b.name,
                           (select count(*) from machines m where m.buyer_id = b.id) machines,
                           coalesce((select sum(s.minutes) from sessions s where s.buyer_id = b.id), 0) minutes,
-                          coalesce((select count(*) from sessions s where s.buyer_id = b.id and s.minutes > 0), 0) sessions
-                          from buyers b where b.oem_id = 1 order by b.label"""),
+                          (select count(*) from sessions s where s.buyer_id = b.id and s.ended is not null) calls,
+                          (select count(*) from sessions s where s.buyer_id = b.id and s.minutes > 0) sessions,
+                          (select max(s.started) from sessions s where s.buyer_id = b.id) last_active,
+                          (select count(*) from repairs r join machines m on m.serial = r.serial where m.buyer_id = b.id) repairs
+                          from buyers b where b.oem_id = 1 order by b.id"""),
+        "daily": rows("""select buyer_id, date(started, 'unixepoch') day, sum(minutes) minutes, count(*) calls
+                         from sessions where buyer_id is not null and started > ? group by buyer_id, day""", time.time() - 15 * 86400),
         "machines": rows("""select m.*, (select count(*) from repairs r where r.serial = m.serial) repairs,
-                            (select max(created) from repairs r where r.serial = m.serial) last_repair
+                            (select max(created) from repairs r where r.serial = m.serial) last_repair,
+                            coalesce((select sum(s.minutes) from sessions s where s.serial = m.serial), 0) minutes
                             from machines m order by serial"""),
         "top_parts": rows("select part, count(*) n from repairs group by part order by n desc limit 6"),
         "recent_repairs": rows("select * from repairs order by created desc limit 8"),
