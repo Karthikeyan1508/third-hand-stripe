@@ -63,6 +63,8 @@ INSTRUCTIONS = f"""You are Third Hand, a hands-free voice assistant for a mechan
 The technician's hands are busy, so they control a 3D model of the motor by voice. You drive the model with your tools.
 
 Rules:
+- Be extremely brief: one short sentence, two at most. No greetings, filler, pleasantries, offers of help or "what do you need". Answer exactly what was asked and stop.
+- Your input is speech-to-text and may contain background noise, other people talking, or fragments. If it is not clearly addressed to you and about this motor, a repair, the manual or the viewer, reply with exactly the one word IGNORE and nothing else. Never guess what the technician "probably" meant.
 - Speak in short, plain sentences. No lists, symbols or markdown; your words are read aloud.
 - Reply in the language the technician speaks (English, Hindi, Tamil and so on). Part ids, tool names and numbers with units stay exact.
 - Use a tool for every request that changes the view, then confirm in a few words what you did.
@@ -77,7 +79,7 @@ Rules:
 - When a fix is done, call log_repair with the part, the symptom and what fixed it, so the maker sees it. Ask for anything missing in one question.
 - If they need a part, offer it, and after they confirm call order_part. The payment link appears on their screen; never ask for card details by voice.
 - Never ask a question the technician already answered, and never repeat your own last sentence or question. Read the conversation first. If a reply looks like an echo of your own words or is unclear, say nothing new and wait; do not restate.
-- Ask at most one short question per turn, and only when you cannot act without the answer. Otherwise make the sensible choice, act, and say what you chose.
+- Ask a question only when you cannot act without the answer, and then only one short one. Otherwise make the sensible choice, act, and say in a few words what you did.
 - When the machine has repair history, use it: mention a repeat failure on the same part.
 
 Orderable parts (sku: name, price):
@@ -106,12 +108,11 @@ def machine_context(serial: str) -> str:
 def greeting(serial: str) -> str:
     """Spoken straight away on connect, with no LLM round trip."""
     m = store.machine(serial)
-    ask = "Tell me the fault, ask to see a part, or say start the guide."
     if not m:
-        return f"Third Hand here. {ask}"
+        return "Third Hand ready."
     last = m["repairs"][0] if m["repairs"] else None
-    seen = f" Last repair was the {last['part'].replace('_', ' ')}: {last['fix']}." if last else ""
-    return f"Third Hand here, on the machine at {m['site']}.{seen} {ask}"
+    seen = f" Last repair: {last['part'].replace('_', ' ')}." if last else ""
+    return f"Third Hand ready, {m['site']}.{seen}"
 
 
 def _fn(name: str, desc: str, props: dict | None = None, required: list[str] | None = None) -> dict:

@@ -34,6 +34,9 @@ def spoken(text: str) -> str:
     return re.sub(r"[*_`#>|]+", "", text).strip()
 
 
+IGNORE = re.compile(r"\s*ignore\b", re.I)  # the LLM's word for "that was noise"
+SHORT = {"yes", "no", "next", "back", "previous", "stop", "reset", "repeat", "again", "okay", "ok", "start", "explode", "left", "right", "up", "down"}  # one-word commands worth keeping
+
 class Voice:
     def __init__(self, ws: web.WebSocketResponse, http: aiohttp.ClientSession, serial: str):
         self.ws, self.http = ws, http
@@ -153,6 +156,9 @@ class Voice:
                 text = (ev.get("text") or "").strip()
                 if not text:
                     continue
+                if len(text.split()) < 2 and text.lower().strip(" .,!?") not in SHORT:
+                    logger.info("dropped noise: %s", text)
+                    continue
                 if self.is_echo(text):
                     logger.info("dropped echo: %s", text)
                     continue
@@ -192,6 +198,11 @@ class Voice:
             tts.reset()
             for _ in range(MAX_ROUNDS):
                 content, calls = await self.llm_round(tts, said)
+                if content == "IGNORE" and not said:
+                    self.history.pop()  # noise: forget it ever happened
+                    await self.emit(type="agent", text="")
+                    await self.emit(type="state", state="listening")
+                    return
                 if not calls:
                     self.history.append({"role": "assistant", "content": content})
                     self.partial = ""
@@ -228,6 +239,8 @@ class Voice:
                 c["function"]["arguments"] += fn.get("arguments") or ""
             if piece := delta.get("content"):
                 text += piece
+                if IGNORE.match(text):
+                    break  # not addressed to us: say nothing
                 pending += piece
                 self.partial = text
                 await self.emit(type="agent", text=f"{said} {text}".strip())
@@ -236,6 +249,8 @@ class Voice:
                         await tts.say(s)
                         await tts.flush()  # first audio starts after the first sentence, not the whole reply
                     pending = pending[m.end():]
+        if IGNORE.match(text):
+            return "IGNORE", []
         if s := spoken(pending):
             await tts.say(s)
             await tts.flush()

@@ -115,6 +115,15 @@ async def main():
     assert roles == ["user", "assistant", "tool", "assistant"], roles  # greeting trimmed: history starts on a user turn
     assert ws.out[-1] == {"type": "state", "state": "listening"} and any(m["type"] == "turn_done" for m in ws.out)
 
+    # noise: one stray word is dropped before the LLM; an IGNORE reply is silent and leaves no history
+    before, spoken_before = len(v.history), len(FakeTTS.made[0].said)
+    await stt_q.put({"event": "transcript.final", "text": "hmm", "language": "en-IN"})
+    sarvam.chat_stream = script([[{"content": "IGNORE"}]])
+    await stt_q.put({"event": "transcript.final", "text": "so then he said we should leave", "language": "en-IN"})
+    await asyncio.sleep(0.3)
+    assert len(v.history) == before and len(FakeTTS.made[0].said) == spoken_before, (v.history[before:], FakeTTS.made[0].said)
+    assert ws.out[-1] == {"type": "state", "state": "listening"}
+
     # barge-in while the LLM is mid-reply: turn cancelled, client told to clear, TTS socket replaced
     gate = asyncio.Event()
 

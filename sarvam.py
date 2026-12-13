@@ -44,7 +44,7 @@ class STT:
     async def open(self) -> None:
         q = {
             "language_code": STT_LANG, "model": "saaras:v4", "stream_type": "fast",  # fast = lowest-latency partials
-            "endpointing": "vad", "silence_duration_ms": 450, "threshold": 0.4, "min_speech_duration_ms": 150,
+            "endpointing": "vad", "silence_duration_ms": 450, "threshold": 0.65, "min_speech_duration_ms": 300,
             "sample_rate": STT_RATE, "encoding": "linear16", "keyterms": json.dumps(self.keyterms),
         }
         self.ws = await self.http.ws_connect(f"wss://{HOST}/speech-to-text-realtime/ws", params=q, headers=headers())
