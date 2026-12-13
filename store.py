@@ -99,6 +99,13 @@ def db() -> sqlite3.Connection:
             manual = file.read_text(encoding="utf-8") if file.exists() else ""
             con.execute("insert into products (oem_id, name, model, prefix, category, fee_cents, description, manual, updated) values (1,?,?,?,?,?,?,?,?)",
                         (name, name, prefix, category, fee, desc, manual, time.time()))
+    first = con.execute("select id from products order by id limit 1").fetchone()
+    if first and not con.execute("select 1 from docs where product_id = ?", (first[0],)).fetchone():  # sample files so a fresh database is not empty
+        for f in sorted((KB / "files").glob("*")):
+            ext = f.suffix.lstrip(".").lower()
+            kind = next((k for k, exts in DOC_KINDS.items() if ext in exts), "document")
+            con.execute("insert into docs (product_id, name, kind, mime, size, data, created) values (?,?,?,?,?,?,?)",
+                        (first[0], f.name, kind, DOC_MIME.get(ext, "text/plain"), f.stat().st_size, f.read_bytes(), time.time()))
     con.execute("update machines set fee_cents = ? where fee_cents is null", (SEED_PRODUCTS[0][3],))
     con.execute("update machines set buyer_id = (select id from buyers where buyers.name = machines.owner) where buyer_id is null")
     con.commit()

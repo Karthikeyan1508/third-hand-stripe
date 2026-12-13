@@ -322,7 +322,7 @@ def recent_invoices(oem: dict) -> list[dict]:
     invs = stripe.Invoice.list(customer=oem["stripe_customer"], limit=12).data
     _grant_plan_credits(oem, invs)  # a renewal or an upgrade is noticed here: no webhook needed
     return [{"id": inv.id, "reason": inv.billing_reason, "status": inv.status, "subtotal": inv.subtotal, "total": inv.total,
-             "due": inv.amount_due, "lines": _lines(inv), "created": inv.created}
+             "due": inv.amount_due, "lines": _lines(inv), "created": inv.created, "url": inv.hosted_invoice_url}
             for inv in invs if inv.status != "draft"][:6]
 
 

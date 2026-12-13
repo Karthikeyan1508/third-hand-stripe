@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" font-family="Arial" font-size="12">
+<rect width="640" height="360" fill="#fff"/><g fill="none" stroke="#1d2433" stroke-width="1.5">
+<rect x="90" y="70" width="320" height="170" rx="14"/><rect x="410" y="110" width="50" height="90" rx="4"/>
+<rect x="460" y="145" width="110" height="20"/><rect x="20" y="115" width="70" height="80" rx="6"/>
+<path d="M120 240v35h60v-35M320 240v35h60v-35"/><path d="M90 275h320" stroke-dasharray="6 4"/></g>
+<g fill="#1d2433"><text x="20" y="30" font-size="16" font-weight="700">TH-132M outline drawing (sample, mm, indicative)</text>
+<text x="170" y="165">Housing 132M frame</text><text x="470" y="140">Shaft 38 x 80</text><text x="22" y="108">Fan cover</text>
+<text x="100" y="298">Foot hole spacing 216 x 178, shaft height 132</text><text x="20" y="345">Sample file for the demo. Replace with your own drawing.</text></g></svg>

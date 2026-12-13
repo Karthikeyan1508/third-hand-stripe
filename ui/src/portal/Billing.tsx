@@ -73,7 +73,7 @@ export function Billing({ d, busy, act, pay }: Ctx) {
 
       <Card title="Invoices" flush>
         <Table>
-          <Thead><th className={th}>Date</th><th className={th}>Description</th><th className={`${th} text-right`}>Amount</th><th className={`${th} text-right`}>Credits applied</th><th className={th}>Status</th></Thead>
+          <Thead><th className={th}>Date</th><th className={th}>Description</th><th className={`${th} text-right`}>Amount</th><th className={`${th} text-right`}>Credits applied</th><th className={th}>Status</th><th className={th}></th></Thead>
           <tbody>
             {d.invoices.map(i => (
               <tr key={i.id} className="border-t">
@@ -82,9 +82,10 @@ export function Billing({ d, busy, act, pay }: Ctx) {
                 <td className={`${td} text-right font-medium`}>{money(i.total)}</td>
                 <td className={`${td} text-right text-muted-foreground`}>{i.subtotal !== i.total ? `−${money(i.subtotal - i.total)}` : ''}</td>
                 <td className={td}><Pill tone={i.status === 'paid' ? 'green' : i.status === 'open' ? 'amber' : 'gray'}>{i.status === 'paid' ? 'Paid' : i.status === 'open' ? 'Due' : i.status}</Pill></td>
+                <td className={`${td} text-right`}>{i.url && <a className="text-primary hover:underline" href={i.url} target="_blank" rel="noreferrer">View</a>}</td>
               </tr>
             ))}
-            {!d.invoices.length && <tr><td colSpan={5} className="px-5 py-8 text-center text-[13px] text-muted-foreground">No invoices yet.</td></tr>}
+            {!d.invoices.length && <tr><td colSpan={6} className="px-5 py-8 text-center text-[13px] text-muted-foreground">No invoices yet.</td></tr>}
           </tbody>
         </Table>
       </Card>
