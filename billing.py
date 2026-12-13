@@ -27,7 +27,6 @@ load_dotenv(Path(__file__).parent / ".env.local")
 stripe.api_key = os.getenv("STRIPE_SECRET_KEY")
 logger = logging.getLogger("third-hand.billing")
 
-IDS_FILE = store.DB.parent / "stripe_ids.json"
 METER_EVENT = "repair_minutes"
 CENTS_PER_MINUTE = store.CENTS_PER_MINUTE
 MONTH = 32 * 86400  # one clock jump: past the end of the billing period
@@ -38,13 +37,20 @@ def enabled() -> bool:
     return bool(stripe.api_key) and stripe.api_key.startswith(("sk_test_", "rk_test_"))
 
 
-def ids() -> dict:
-    return json.loads(IDS_FILE.read_text()) if IDS_FILE.exists() else {}
+_core: dict = {}
 
 
-def _save(i: dict) -> None:
-    IDS_FILE.parent.mkdir(exist_ok=True)
-    IDS_FILE.write_text(json.dumps(i, indent=2))
+def core() -> dict:
+    """The meter and the metered price, found in Stripe or created once. Nothing is kept on disk, so a fresh host works."""
+    if not _core:
+        meter = next((m for m in stripe.billing.Meter.list(status="active", limit=100).auto_paging_iter() if m.event_name == METER_EVENT), None)
+        meter = meter or stripe.billing.Meter.create(display_name="Repair minutes", event_name=METER_EVENT, default_aggregation={"formula": "sum"})
+        key = f"third_hand_minute_{CENTS_PER_MINUTE}"
+        price = next(iter(stripe.Price.list(lookup_keys=[key], active=True).data), None) or stripe.Price.create(
+            product=stripe.Product.create(name="Third Hand guided repair-minutes").id, currency="usd", unit_amount=CENTS_PER_MINUTE,
+            lookup_key=key, recurring={"interval": "month", "usage_type": "metered", "meter": meter.id})
+        _core.update(meter=meter.id, price=price.id)
+    return _core
 
 
 def create_checkout(order: dict, base_url: str) -> dict:
@@ -97,7 +103,11 @@ def ensure_customer(oem: dict) -> dict:
     """Create the OEM's Stripe customer. In the sandbox it sits on a test clock so month end can be jumped to."""
     if oem["stripe_customer"]:
         return oem
-    clock = stripe.test_helpers.TestClock.create(frozen_time=int(time.time()), name=f"{oem['name']} demo clock")
+    name = f"{oem['name']} demo clock"
+    for old in stripe.test_helpers.TestClock.list(limit=100).auto_paging_iter():
+        if old.name == name:
+            stripe.test_helpers.TestClock.delete(old.id)  # leftover from a previous host or database; the sandbox allows few clocks
+    clock = stripe.test_helpers.TestClock.create(frozen_time=int(time.time()), name=name)
     c = stripe.Customer.create(name=oem["name"], description=f"OEM using Third Hand, {oem['city']}", test_clock=clock.id,
                                metadata={"oem_id": str(oem["id"])})
     store.set_oem(oem["id"], stripe_customer=c.id, stripe_clock=clock.id)
@@ -109,7 +119,7 @@ def test_card_signup(oem: dict) -> dict:
     oem = ensure_customer(oem)
     pm = stripe.PaymentMethod.attach("pm_card_visa", customer=oem["stripe_customer"])
     stripe.Customer.modify(oem["stripe_customer"], invoice_settings={"default_payment_method": pm.id})
-    sub = stripe.Subscription.create(customer=oem["stripe_customer"], items=[{"price": ids()["price"]}])
+    sub = stripe.Subscription.create(customer=oem["stripe_customer"], items=[{"price": core()["price"]}])
     store.set_oem(oem["id"], stripe_subscription=sub.id)
     return store.oem(oem["id"])
 
@@ -118,7 +128,7 @@ def signup_checkout(oem: dict, base_url: str) -> str:
     """Checkout in subscription mode: saves the OEM's card and starts the metered subscription. Billing address required."""
     oem = ensure_customer(oem)
     s = stripe.checkout.Session.create(
-        mode="subscription", customer=oem["stripe_customer"], line_items=[{"price": ids()["price"]}],
+        mode="subscription", customer=oem["stripe_customer"], line_items=[{"price": core()["price"]}],
         billing_address_collection="required", metadata={"kind": "signup", "oem_id": str(oem["id"])},
         success_url=f"{base_url}/?view=maker&confirm={{CHECKOUT_SESSION_ID}}", cancel_url=f"{base_url}/?view=maker",
     )
@@ -244,27 +254,12 @@ def jump_to_month_end(oem: dict) -> dict:
 # ---- Setup ------------------------------------------------------------------------------------
 
 def setup(test_card: bool = False) -> dict:
-    """Idempotently create the meter and the $1/minute metered price, and the OEM's Stripe customer (on a test clock).
+    """Make sure the meter, the $1/minute price and the OEM's Stripe customer (on a test clock) exist.
     test_card=True also saves Stripe's test Visa and starts the subscription, skipping the Checkout sign-up."""
-    i = ids()
-    for legacy in ("customer", "subscription", "onboarding"):  # from the single-maker version
-        i.pop(legacy, None)
-    if "meter" not in i:
-        i["meter"] = stripe.billing.Meter.create(
-            display_name="Repair minutes", event_name=METER_EVENT, default_aggregation={"formula": "sum"},
-        ).id
-    if i.get("price_cents") != CENTS_PER_MINUTE:
-        product = stripe.Product.create(name="Third Hand guided repair-minutes")
-        i["price"] = stripe.Price.create(
-            product=product.id, currency="usd", unit_amount=CENTS_PER_MINUTE,
-            recurring={"interval": "month", "usage_type": "metered", "meter": i["meter"]},
-        ).id
-        i["price_cents"] = CENTS_PER_MINUTE
-    _save(i)
     oem = ensure_customer(store.oem())
     if test_card and not oem["stripe_subscription"]:
         oem = test_card_signup(oem)
-    return {**i, "customer": oem["stripe_customer"], "clock": oem["stripe_clock"], "subscription": oem["stripe_subscription"]}
+    return {**core(), "customer": oem["stripe_customer"], "clock": oem["stripe_clock"], "subscription": oem["stripe_subscription"]}
 
 
 def reset_demo() -> None:

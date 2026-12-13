@@ -16,6 +16,7 @@ shortcut: no auth on these routes, fine for a local demo; add auth before exposi
 """
 
 import asyncio
+import hmac
 import logging
 import os
 from pathlib import Path
@@ -34,8 +35,43 @@ ROOT = Path(__file__).parent
 os.chdir(ROOT)  # run from anywhere
 load_dotenv(".env.local")
 PORT = int(os.getenv("PORT", "8000"))
+HOST = os.getenv("HOST", "127.0.0.1")  # 0.0.0.0 when deployed
+ORIGINS = {o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()}  # browser origins of the hosted UI
+PASSCODE = os.getenv("DEMO_PASSCODE", "")
+LOCKED = bool(PASSCODE or os.getenv("RENDER"))  # deployed on Render without a passcode: refuse, never run open
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("third-hand")
+
+
+def base_url(request: web.Request) -> str:
+    """Where Stripe sends people back to: the hosted UI if PUBLIC_URL is set, else this server."""
+    return os.getenv("PUBLIC_URL") or f"{request.scheme}://{request.host}"
+
+
+@web.middleware
+async def guard(request: web.Request, handler):
+    """CORS for the hosted UI, plus the demo passcode on /api and /voice (the webhook stays open: Stripe signs it)."""
+    origin = request.headers.get("Origin", "")
+    cors = {"Access-Control-Allow-Origin": origin, "Vary": "Origin", "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type, X-Demo-Key"} if origin in ORIGINS else {}
+    if request.method == "OPTIONS":
+        return web.Response(status=204, headers=cors)
+    if request.path == "/voice" and origin and ORIGINS and origin not in ORIGINS:
+        return web.json_response({"error": "origin not allowed"}, status=403)
+    if LOCKED and (request.path.startswith("/api/") or request.path == "/voice"):
+        sent = request.headers.get("X-Demo-Key") or request.query.get("key", "")
+        if not PASSCODE:
+            return web.json_response({"error": "DEMO_PASSCODE is not set on the server"}, status=503, headers=cors)
+        if not hmac.compare_digest(sent.encode(), PASSCODE.encode()):
+            return web.json_response({"error": "passcode required"}, status=401, headers=cors)
+    try:
+        resp = await handler(request)
+    except web.HTTPException as e:
+        e.headers.update(cors)
+        raise
+    if not resp.prepared:  # a websocket is already upgraded; browsers do not apply CORS to it
+        resp.headers.update(cors)
+    return resp
 
 
 async def machine(request: web.Request) -> web.Response:
@@ -101,7 +137,7 @@ async def purchase(request: web.Request) -> web.Response:
 async def signup(request: web.Request) -> web.Response:
     if not billing.enabled():
         return web.json_response({"error": "Stripe is off"}, status=400)
-    base, oem = f"{request.scheme}://{request.host}", store.oem()
+    base, oem = base_url(request), store.oem()
     return await stripe_call(lambda: {"url": billing.signup_checkout(oem, base)})
 
 
@@ -109,7 +145,7 @@ async def topup(request: web.Request) -> web.Response:
     cents = (await body(request)).get("cents")
     if not billing.enabled() or not isinstance(cents, int) or not 1000 <= cents <= 100000:
         return web.json_response({"error": "Stripe is off, or the top-up is outside $10 to $1000"}, status=400)
-    base, oem = f"{request.scheme}://{request.host}", store.oem()
+    base, oem = base_url(request), store.oem()
     return await stripe_call(lambda: {"url": billing.topup_checkout(oem, cents, base)})
 
 
@@ -136,7 +172,7 @@ async def checkout(request: web.Request) -> web.Response:
         return web.json_response({"error": "unknown part or bad quantity"}, status=400)
     o = await asyncio.to_thread(store.add_order, serial, sku, qty)
     try:
-        o = await asyncio.to_thread(billing.create_checkout, o, f"{request.scheme}://{request.host}")
+        o = await asyncio.to_thread(billing.create_checkout, o, base_url(request))
     except stripe.StripeError as e:
         return web.json_response({**o, "error": str(e)}, status=502)
     return web.json_response({**o, "stripe": billing.enabled()}, status=201)
@@ -186,16 +222,17 @@ async def http_session(app: web.Application):
 
 
 def make_app() -> web.Application:
-    app = web.Application()
+    app = web.Application(middlewares=[guard])
     app.cleanup_ctx.append(http_session)
     app.add_routes([
         web.get("/voice", voice_ws), web.get("/api/machine", machine), web.get("/api/catalog", catalog),
         web.get("/api/order", order), web.get("/api/dashboard", dashboard),
         web.post("/api/checkout", checkout), web.post("/api/purchase", purchase), web.get("/api/confirm", confirm),
         web.post("/api/oem/signup", signup), web.post("/api/oem/topup", topup),
-        web.post("/api/clock/advance", advance_clock), web.post("/stripe/webhook", webhook), web.get("/", index),
-    ])
-    app.router.add_static("/", ROOT / "ui" / "dist")
+        web.post("/api/clock/advance", advance_clock), web.post("/stripe/webhook", webhook), ])
+    if (ROOT / "ui" / "dist").exists():  # the hosted backend has no UI build; Vercel serves it
+        app.router.add_get("/", index)
+        app.router.add_static("/", ROOT / "ui" / "dist")
     return app
 
 
@@ -204,4 +241,4 @@ if __name__ == "__main__":
     print(f"{agent.AGENT_NAME} viewer: http://localhost:{PORT}  (maker dashboard: /?view=maker)")
     print(f"Stripe: {'sandbox on' if billing.enabled() else 'off (set STRIPE_SECRET_KEY=sk_test_... to enable)'}")
     print(f"Sarvam: {'key set' if os.getenv('SARVAM_API_KEY') else 'OFF (set SARVAM_API_KEY in .env.local to enable voice)'}")
-    web.run_app(make_app(), host="127.0.0.1", port=PORT, print=None)
+    web.run_app(make_app(), host=HOST, port=PORT, print=None)

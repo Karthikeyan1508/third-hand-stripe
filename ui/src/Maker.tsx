@@ -8,6 +8,7 @@ import { PARTS } from './engine'
 const partName = (id: string) => PARTS.find(p => p.id === id)?.name ?? id
 import { money } from './service'
 import { QR } from './ServiceUI'
+import { api } from './api'
 
 type Invoice = { id: string; reason: string; status: string; subtotal: number; total: number; due: number; lines: { description: string; amount: number }[] }
 type Dash = {
@@ -38,7 +39,7 @@ const Stat = ({ icon, label, value, sub }: { icon: React.ReactNode; label: strin
 )
 
 const post = async (path: string, body: object = {}) => {
-  const r = await fetch(path, { method: 'POST', body: JSON.stringify(body) })
+  const r = await api(path, { method: 'POST', body: JSON.stringify(body) })
   const j = await r.json()
   if (!r.ok) throw new Error(j.error ?? r.statusText)
   return j
@@ -51,13 +52,13 @@ export default function Maker() {
   const [msg, setMsg] = useState('')
   const [buyer, setBuyer] = useState(0)
   const [model, setModel] = useState('Pump')
-  const load = useCallback(() => fetch('/api/dashboard').then(r => r.json()).then(setD), [])
+  const load = useCallback(() => api('/api/dashboard').then(r => r.json()).then(setD), [])
   useEffect(() => {
     // returning from a Stripe sign-up or top-up Checkout
     const id = new URLSearchParams(location.search).get('confirm')
     if (id) {
       history.replaceState(null, '', '/?view=maker')
-      fetch(`/api/confirm?session=${id}`).then(r => r.json()).then(j => setMsg(j.error ?? `Stripe: ${j.result}`)).then(load)
+      api(`/api/confirm?session=${id}`).then(r => r.json()).then(j => setMsg(j.error ?? `Stripe: ${j.result}`)).then(load)
     }
     load(); const t = setInterval(load, 5000); return () => clearInterval(t)
   }, [load])

@@ -1,4 +1,5 @@
 // Service layer: the scanned machine (?serial=), its repair history, Stripe part orders and the repair-minute meter.
+import { api } from './api'
 export type Repair = { id: number; serial: string; part: string; symptom: string; fix: string; created: number }
 export type Order = {
   id: number; serial: string; sku: string; qty: number; cents: number; name: string
@@ -28,9 +29,9 @@ export const billableMinutes = (seconds: number) => (seconds < 30 ? 0 : Math.cei
 export const CENTS_PER_MINUTE = 100 // same as CENTS_PER_MINUTE in store.py
 
 export async function loadMachine() {
-  fetch('/api/catalog').then(r => r.json()).then(catalog => set({ catalog })).catch(() => {})
+  api('/api/catalog').then(r => r.json()).then(catalog => set({ catalog })).catch(() => {})
   if (!state.serial) return
-  const r = await fetch(`/api/machine?serial=${encodeURIComponent(state.serial)}`)
+  const r = await api(`/api/machine?serial=${encodeURIComponent(state.serial)}`)
   if (r.ok) set({ machine: await r.json() })
 }
 
@@ -40,7 +41,7 @@ function watchOrder(order: Order) {
   clearInterval(poll)
   if (order.status === 'paid' || !order.url) return
   poll = window.setInterval(async () => {
-    const r = await fetch(`/api/order?id=${order.id}`)
+    const r = await api(`/api/order?id=${order.id}`)
     if (!r.ok) return
     const o: Order = await r.json()
     if (o.status === 'paid') { clearInterval(poll); set({ order: o, flash: 'Payment received' }); loadMachine() }
@@ -48,7 +49,7 @@ function watchOrder(order: Order) {
 }
 
 export async function orderPart(sku: string, qty = 1) {
-  const r = await fetch('/api/checkout', { method: 'POST', body: JSON.stringify({ serial: state.serial, sku, qty }) })
+  const r = await api('/api/checkout', { method: 'POST', body: JSON.stringify({ serial: state.serial, sku, qty }) })
   const o = await r.json()
   if (!r.ok) { set({ flash: o.error ?? 'Order failed' }); return }
   watchOrder(o)
@@ -68,4 +69,4 @@ export function serviceCommand(cmd: { action: string; [k: string]: unknown }): s
 
 // Back from Stripe Checkout: /?serial=..&order=ID shows that order's status.
 const returning = Number(params.get('order'))
-if (returning) fetch(`/api/order?id=${returning}`).then(r => r.ok ? r.json() : null).then(o => o && watchOrder(o))
+if (returning) api(`/api/order?id=${returning}`).then(r => r.ok ? r.json() : null).then(o => o && watchOrder(o))

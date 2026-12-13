@@ -1,6 +1,7 @@
 // Sarvam voice session over one WebSocket (/voice): mic PCM16 up, speech PCM16 down, viewer commands as JSON.
 import { viewerCommand, type Command } from './engine'
 import { getService, serviceCommand, setSessionStart } from './service'
+import { api, demoKey, wsUrl } from './api'
 
 export type AgentStatus = 'off' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'error'
 export type VoiceState = { status: AgentStatus; error: string | null; you: string; agent: string; micOn: boolean }
@@ -82,8 +83,8 @@ export async function connect() {
     analyser.fftSize = 256
     analyser.connect(outCtx.destination)
 
-    const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-    const ws = new WebSocket(`${proto}://${location.host}/voice?serial=${encodeURIComponent(getService().serial)}`)
+    await api('/api/catalog') // asks for the passcode if the backend wants one: a socket cannot show why it was refused
+    const ws = new WebSocket(wsUrl(`/voice?serial=${encodeURIComponent(getService().serial)}&key=${encodeURIComponent(demoKey())}`))
     ws.binaryType = 'arraybuffer'
     const sess: Session = { ws, stream, micCtx, outCtx, analyser, sources: new Set(), next: 0, gen: 0 }
     s = sess
