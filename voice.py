@@ -48,6 +48,7 @@ class Voice:
         self.counter = 0
         self.speaking = False
         self.partial = ""
+        self.opening = ""
 
     async def emit(self, **msg) -> None:
         if not self.ws.closed:
@@ -133,6 +134,14 @@ class Voice:
                 if m.get("type") == "result" and (fut := self.replies.get(m.get("id"))) and not fut.done():
                     fut.set_result(str(m.get("result", "")))
 
+    def is_echo(self, text: str) -> bool:
+        """True when a transcript is the agent's own voice coming back through the speakers (no headset)."""
+        words = set(re.findall(r"\w+", text.lower()))
+        if len(words) < 3:
+            return False  # short commands like "yes" or "zoom in" are never dropped
+        said = [m["content"] for m in self.history[-6:] if m["role"] == "assistant" and m.get("content")] + [self.partial, self.opening]
+        return any(len(words & set(re.findall(r"\w+", a.lower()))) / len(words) >= 0.8 for a in said)
+
     async def from_stt(self, stt: sarvam.STT) -> None:
         async for ev in stt.events():
             kind = ev.get("event")
@@ -143,6 +152,9 @@ class Voice:
             elif kind == "transcript.final":
                 text = (ev.get("text") or "").strip()
                 if not text:
+                    continue
+                if self.is_echo(text):
+                    logger.info("dropped echo: %s", text)
                     continue
                 self.lang = sarvam.tts_lang(ev.get("language") or sarvam.STT_LANG)
                 await self.emit(type="you", text=text, final=True)
@@ -155,6 +167,7 @@ class Voice:
                     raise RuntimeError(f"speech-to-text: {ev.get('message')}")
 
     async def say_only(self, text: str) -> None:
+        self.opening = text  # not in history, but the speakers can still echo it
         await self.emit(type="agent", text=text)
         tts = await self.get_tts()
         tts.reset()

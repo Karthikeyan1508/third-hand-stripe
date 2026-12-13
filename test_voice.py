@@ -94,6 +94,10 @@ async def main():
     assert ws.out[0]["type"] == "ready" and ws.out[0]["agent"] == "third-hand-stripe"
     assert "Ikorodu feed mill" in FakeTTS.made[0].said[0], FakeTTS.made[0].said  # greeting spoken with no LLM call
 
+    spoken = FakeTTS.made[0].said[0]
+    assert v.is_echo(spoken) and v.is_echo(spoken.lower().rstrip(".")), "greeting heard back must be dropped"
+    assert not v.is_echo("zoom in") and not v.is_echo("show me the rear bearing please"), "real commands must pass"
+
     # turn with a tool call: spoken preamble, tool runs against the viewer, then the final sentence
     sarvam.chat_stream = script([
         [{"content": "Showing it. "}, {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "focus_part", "arguments": '{"part": "rear_'}}]},
