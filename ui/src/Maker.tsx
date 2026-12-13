@@ -81,7 +81,7 @@ export default function Maker() {
             <div className="grid size-8 place-items-center rounded-md bg-white/10 text-xs font-semibold text-white">{d.oem.name.split(' ').slice(0, 2).map(w => w[0]).join('')}</div>
             <div className="min-w-0 text-[13px] leading-tight"><div className="truncate font-medium text-white">{d.oem.name}</div><div className="truncate text-xs text-slate-400">{d.oem.city}</div></div>
           </div>
-          <a href="/" className="mt-3 flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] hover:bg-white/5 hover:text-white"><ArrowLeft className="size-4" />Technician view</a>
+          <a href="/?view=app" className="mt-3 flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] hover:bg-white/5 hover:text-white"><ArrowLeft className="size-4" />Technician view</a>
         </div>
       </aside>
       <div className="min-w-0">
