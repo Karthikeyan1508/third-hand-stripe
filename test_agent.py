@@ -177,7 +177,7 @@ assert billing.PLANS["growth"]["credit"] > billing.PLANS["growth"]["fee"] and bi
 print("onboarding ok")
 
 # the agent is told what the technician selected on screen
-_a = ThirdHand(); assert _a.screen() == ""
+_a = agent.ThirdHand(); assert _a.screen() == ""
 _a.view = {"selected": "rear_end_shield", "highlighted": ["rear_end_shield"], "exploded": True}
 assert "rear end shield" in _a.screen() and "exploded" in _a.screen()
 print("screen context ok")
