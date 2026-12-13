@@ -28,6 +28,9 @@ async def main():
         assert (await c.get("/voice", headers={"Origin": "https://evil.example"})).status == 403
         assert (await c.get("/voice")).status == 401
         assert (await c.post("/stripe/webhook", data=b"{}")).status == 400  # reached the handler: Stripe signs this route
+        server.LOCKED, server.OPEN = False, True  # same as DEMO_OPEN=1
+        assert (await c.get("/api/catalog")).status == 200
+        server.LOCKED, server.OPEN = True, False
         server.PASSCODE = ""  # deployed without a passcode: refuse everything guarded
         assert (await c.get("/api/catalog", headers={"X-Demo-Key": ""})).status == 503
     print("server guard ok")

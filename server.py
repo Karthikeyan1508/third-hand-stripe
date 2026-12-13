@@ -38,7 +38,8 @@ PORT = int(os.getenv("PORT", "8000"))
 HOST = os.getenv("HOST", "127.0.0.1")  # 0.0.0.0 when deployed
 ORIGINS = {o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()}  # browser origins of the hosted UI
 PASSCODE = os.getenv("DEMO_PASSCODE", "")
-LOCKED = bool(PASSCODE or os.getenv("RENDER"))  # deployed on Render without a passcode: refuse, never run open
+OPEN = os.getenv("DEMO_OPEN") == "1"  # shortcut: no login at all, for judges; remove the variable to lock again
+LOCKED = not OPEN and bool(PASSCODE or os.getenv("RENDER"))  # on Render without a passcode: refuse unless explicitly open
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("third-hand")
 
